@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from apple_music_api import _resolve_artist_localization, search_apple_music
+from mb_api import get_artist_identities
 
 
 class AppleMusicSearchTests(unittest.TestCase):
@@ -99,6 +100,26 @@ class AppleMusicSearchTests(unittest.TestCase):
 
         self.assertEqual((artist, album_artist), ("劉德華", "劉德華"))
         lookup.assert_not_called()
+
+    def test_japanese_character_credit_can_have_unknown_musicbrainz_country(self):
+        local_artist = "久保ユリカ\\\\水瀬いのり"
+        storefront_artist = "チト(CV:水瀬いのり)、ユーリ(CV:久保ユリカ)"
+        song = {"trackId": 1305695852, "artistName": storefront_artist}
+        collection = {"_search_country": "jp", "artistName": storefront_artist}
+
+        for credit_fields, artist_fields in (({}, {"country": None}), ({"country": None}, {})):
+            with self.subTest(credit=credit_fields, detail=artist_fields):
+                credits = [{"artist": {"id": "chito", "name": "チト", **credit_fields}}]
+                response = Mock(status_code=200, **{"json.return_value": {"name": "チト", **artist_fields}})
+                with patch("mb_api._artist_identity_cache", {}), patch(
+                    "mb_api.requests.get", return_value=response
+                ), patch("mb_api.cancellable_wait"), patch("apple_music_api._lookup_track") as lookup:
+                    identities = get_artist_identities(credits, [])
+                    result = _resolve_artist_localization(song, collection, False, [], identities, local_artist)
+
+                self.assertEqual(result, (storefront_artist, storefront_artist))
+                self.assertEqual(identities[0]["country"], "")
+                lookup.assert_not_called()
 
     def test_direct_collection_id_falls_back_to_hong_kong_for_tracks(self):
         collection = {

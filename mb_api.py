@@ -98,7 +98,7 @@ def get_artist_identities(artist_credit, raw_json_list, cancel_event=None):
             identity = {
                 "mbid": artist_id,
                 "name": artist.get("name", "") or credit.get("name", ""),
-                "country": artist.get("country", ""),
+                "country": artist.get("country") or "",
                 "aliases": [],
             }
             try:
@@ -113,7 +113,7 @@ def get_artist_identities(artist_credit, raw_json_list, cancel_event=None):
                 if response.status_code == 200:
                     data = response.json()
                     identity["name"] = data.get("name", identity["name"])
-                    identity["country"] = data.get("country", identity["country"])
+                    identity["country"] = data.get("country", identity["country"]) or ""
                     identity["aliases"] = [
                         {"name": alias.get("name", ""), "locale": alias.get("locale", ""), "primary": bool(alias.get("primary"))}
                         for alias in data.get("aliases", [])
