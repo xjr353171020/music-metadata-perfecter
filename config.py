@@ -46,7 +46,7 @@ def save_settings(settings):
 APP_SETTINGS = load_settings()
 
 APP_NAME = "Music Metadata Perfecter"
-APP_VERSION = "2026.11.26.1"
+APP_VERSION = "2026.11.27.1"
 DEEPSEEK_CHAT_URL = "https://api.deepseek.com/chat/completions"
 USER_AGENT_APP = "MyMusicOrganizer"
 USER_AGENT_VERSION = "6.0"

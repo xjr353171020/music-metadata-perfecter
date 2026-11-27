@@ -194,6 +194,32 @@ class WindowInteractionTests(unittest.TestCase):
         self.assertEqual(len(SlowTagger.writes), 1)
         self.assertEqual(self.window._blocked_key_releases, set())
 
+    def test_ctrl_s_saves_checked_editor_values_and_keeps_selection(self):
+        selected = self.window.file_list.currentItem()
+        path = os.path.join(self.window.music_dir, self.window.get_real_filename(selected))
+        title_combo = self.window.inputs["title"]
+        line_edit = title_combo.lineEdit()
+        self.window.activateWindow()
+        title_combo.setFocus()
+        self._wait_until(title_combo.hasFocus)
+
+        line_edit.selectAll()
+        QTest.keyClicks(line_edit, "Edited title")
+        self.window.checkboxes["title"].setChecked(True)
+        self.window.last_fetch_success = True
+        self.window.mb_inputs["title"].setText("Provider title")
+
+        QTest.keyClick(
+            self.window.windowHandle(), Qt.Key.Key_S, Qt.KeyboardModifier.ControlModifier
+        )
+
+        self._wait_until(lambda: SlowTagger.writes and not self.window._save_in_progress)
+        self.assertEqual(
+            [(target, metadata["title"]) for target, metadata in SlowTagger.writes],
+            [(path, "Edited title")],
+        )
+        self.assertEqual(self.window.file_list.selectedItems(), [selected])
+
     def test_local_search_enter_still_filters_instead_of_saving(self):
         self.window.search_input.setText("track 7")
         self.window.search_input.setFocus()

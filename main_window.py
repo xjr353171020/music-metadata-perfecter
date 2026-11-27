@@ -791,8 +791,11 @@ class MusicEditorWindow(QMainWindow):
         self.btn_save_apply.setStyleSheet("background-color: #27ae60; color: white; font-weight: bold; padding: 0 12px; font-size: 10pt; border-radius: 4px;")
         self.btn_save_apply.setFixedHeight(42)
 
-        self.btn_save_only = QPushButton("📌 仅保存左侧并停留")
+        self.btn_save_only = QPushButton("📌 仅保存左侧并停留 | Ctrl+S")
         self.btn_save_only.clicked.connect(self.save_left_only_and_stay)
+        save_shortcut = QShortcut(QKeySequence.StandardKey.Save, self)
+        save_shortcut.setAutoRepeat(False)
+        save_shortcut.activated.connect(self.btn_save_only.click)
         self.btn_save_only.setStyleSheet("background-color: #8e44ad; color: white; font-weight: bold; padding: 0 12px; font-size: 10pt; border-radius: 4px;")
         self.btn_save_only.setFixedHeight(42)
 
