@@ -53,7 +53,7 @@ class ThemeRenderingTests(unittest.TestCase):
     def test_application_stylesheet_prefers_latin_punctuation_font(self):
         stylesheet = build_application_stylesheet(ThemeMode.LIGHT)
         self.assertIn(
-            "font-family: 'Segoe UI', 'Yu Gothic UI', 'Microsoft YaHei UI', 'Microsoft YaHei';",
+            "font-family: 'Segoe UI', 'Microsoft YaHei', 'Yu Gothic';",
             stylesheet,
         )
 

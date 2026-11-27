@@ -340,10 +340,10 @@ def build_application_stylesheet(mode=ThemeMode.LIGHT) -> str:
     """Build the palette-backed fallback stylesheet used by all windows."""
 
     colours = colors_for_mode(mode)
-    # Segoe UI keeps Latin punctuation metrics narrow; CJK fonts remain fallbacks.
+    # Keep Latin punctuation narrow; prefer Microsoft YaHei for CJK, then Yu Gothic.
     return f"""
         * {{
-            font-family: 'Segoe UI', 'Yu Gothic UI', 'Microsoft YaHei UI', 'Microsoft YaHei';
+            font-family: 'Segoe UI', 'Microsoft YaHei', 'Yu Gothic';
             font-size: 10pt;
         }}
         QWidget {{ color: {colours.text}; }}
