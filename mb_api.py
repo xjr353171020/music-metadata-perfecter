@@ -11,6 +11,7 @@ from search_cancellation import cancellable_wait, check_cancelled
 MB_BASE_URL = "https://musicbrainz.org/ws/2"
 # MB_USER_AGENT = "MusicMetaAutoTagger/2.0 ( https://github.com/ )"
 MB_USER_AGENT = "xjr353171020@126.com"
+_MBID_PATTERN = r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}"
 
 _release_search_cache = {}
 _release_tracklist_cache = {}
@@ -139,16 +140,45 @@ def get_headers():
         "Accept": "application/json"
     }
 
+def _parse_mbid_override(value):
+    """Keep the type from a lookup URL; a bare UUID has no known type."""
+    value = value.strip()
+    if re.fullmatch(_MBID_PATTERN, value, flags=re.IGNORECASE):
+        return "", value.lower()
+    try:
+        path = urllib.parse.urlsplit(value).path
+    except ValueError:
+        return "", ""
+    match = re.search(
+        rf"(?:^|/)(release|recording)/({_MBID_PATTERN})(?=/|$)",
+        path, flags=re.IGNORECASE,
+    )
+    return (match[1].lower(), match[2].lower()) if match else ("", "")
+
+
+def _request_detail(url, raw_json_list, cancel_event, *, retry_direct=False):
+    headers = get_headers()
+    cancellable_wait(cancel_event, 1.0)
+    check_cancelled(cancel_event)
+    response = requests.get(url, headers=headers, timeout=10)
+    check_cancelled(cancel_event)
+    if retry_direct and response.status_code == 503:
+        raw_json_list.append(("指定 MBID 重试", "HTTP 503，等待后重试一次原请求。"))
+        cancellable_wait(cancel_event, 2.0)
+        check_cancelled(cancel_event)
+        response = requests.get(url, headers=headers, timeout=10)
+        check_cancelled(cancel_event)
+    return response
+
+
 def fetch_recording_by_mbid(mbid, progress_callback=None, cancel_event=None):
     check_cancelled(cancel_event)
     if progress_callback: progress_callback(f"🎯 触发强制单曲模式，正在提取...")
     raw_json_list = []
     try:
         url = f"{MB_BASE_URL}/recording/{mbid}?inc=releases+artist-credits+work-rels+artist-rels&fmt=json"
-        check_cancelled(cancel_event)
-        resp = requests.get(url, headers=get_headers(), timeout=10)
-        check_cancelled(cancel_event)
-        if resp.status_code != 200: return False, {}, [], f"MBID 检索失败，HTTP {resp.status_code}"
+        resp = _request_detail(url, raw_json_list, cancel_event, retry_direct=True)
+        if resp.status_code != 200: return False, {}, raw_json_list, f"录音 MBID 检索失败，HTTP {resp.status_code}"
         
         data = resp.json()
         raw_json_list.append((f"强制获取 MBID Recording: {mbid}", json.dumps(data, indent=4, ensure_ascii=False)))
@@ -178,7 +208,7 @@ def fetch_recording_by_mbid(mbid, progress_callback=None, cancel_event=None):
         }
         return True, api_data, raw_json_list, "通过 MBID 获取成功"
     except Exception as e:
-        return False, {}, raw_json_list, f"MBID 解析异常: {str(e)}"
+        return False, {}, raw_json_list, f"录音 MBID 查询异常: {type(e).__name__}"
 
 
 def search_mb(title, artist, album, local_track, local_disc, mbid_override="",
@@ -191,26 +221,21 @@ def search_mb(title, artist, album, local_track, local_disc, mbid_override="",
 
     raw_json_list = []
     force_is_direct_mbid = False
+    try_recording_on_404 = False
     release_id = None
 
     if mbid_override:
-        match = re.search(r'/(release|recording)/([a-f0-9\-]{36})', mbid_override)
-        if match:
-            entity_type = match.group(1)
-            mbid_uuid = match.group(2)
-        else:
-            entity_type = "release"
-            mbid_uuid = mbid_override.strip()
-
-        if len(mbid_uuid) != 36: return False, {}, raw_json_list, "MBID 长度不正确，应为36位UUID"
+        entity_type, mbid_uuid = _parse_mbid_override(mbid_override)
+        if not mbid_uuid:
+            return False, {}, raw_json_list, "无效的 MBID，请输入 UUID 或 MusicBrainz 专辑／录音网址"
         if entity_type == "recording":
             return fetch_recording_by_mbid(
                 mbid_uuid, progress_callback, cancel_event
             )
-        if entity_type == "release":
-            release_id = mbid_uuid
-            force_is_direct_mbid = True
-            raw_json_list.append((f"🎯 触发强制专辑 MBID 模式", f"ID: {release_id}，直接进入音轨比对流程..."))
+        release_id = mbid_uuid
+        force_is_direct_mbid = True
+        try_recording_on_404 = not entity_type
+        raw_json_list.append(("🎯 触发强制专辑 MBID 模式", f"ID: {release_id}，直接进入音轨比对流程..."))
 
     album_main, album_sub = get_lucene_words(album, is_artist=False)
     title_main, title_sub = get_lucene_words(title, is_artist=False)
@@ -360,17 +385,24 @@ def search_mb(title, artist, album, local_track, local_disc, mbid_override="",
         if progress_callback: progress_callback("⏳ [2/3] 正在拉取该专辑全碟音轨数据...")
         try:
             url = f"{MB_BASE_URL}/release/{release_id}?inc=recordings+artist-credits&fmt=json"
-            cancellable_wait(cancel_event, 1.0)
-            resp = requests.get(url, headers=get_headers(), timeout=10)
-            check_cancelled(cancel_event)
+            resp = _request_detail(
+                url, raw_json_list, cancel_event, retry_direct=force_is_direct_mbid
+            )
             if resp.status_code == 200:
                 release_detail = resp.json()
                 raw_json_list.append(("【第二步】精确专辑官方 Tracklist 全量详情", json.dumps(release_detail, indent=4, ensure_ascii=False)))
                 _release_tracklist_cache[release_id] = release_detail
+            elif resp.status_code == 404 and try_recording_on_404:
+                raw_json_list.append(("识别 MBID 实体类型", "专辑查询返回 HTTP 404，按录音查询同一 MBID。"))
+                success, data, recording_raw, message = fetch_recording_by_mbid(
+                    release_id, progress_callback, cancel_event
+                )
+                return success, data, raw_json_list + recording_raw, message
             else:
                 return False, {}, raw_json_list, f"获取专辑详情失败，HTTP 错误代码 {resp.status_code}"
         except Exception as e:
-            return False, {}, raw_json_list, f"解析专辑音轨链时遭遇异常: {str(e)}"
+            detail = type(e).__name__ if force_is_direct_mbid else str(e)
+            return False, {}, raw_json_list, f"获取专辑音轨链时遭遇异常: {detail}"
 
     if release_detail:
         if not target_release_title: target_release_title = release_detail.get("title", "")

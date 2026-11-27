@@ -76,6 +76,13 @@ def search_metadata(title, artist, album, local_track, local_disc, mbid_override
     check_cancelled(cancel_event)
     raw_json_list.extend(am_raw)
 
+    failed_direct_lookups = []
+    if mbid_override and not mb_ok:
+        failed_direct_lookups.append(("指定 MBID 查询失败", mb_msg))
+    if apple_collection_id_override and not am_ok:
+        failed_direct_lookups.append(("指定 Apple 专辑 ID 查询失败", am_msg))
+    raw_json_list.extend(failed_direct_lookups)
+
     if mb_ok:
         mb_data["metadata_source"] = "MusicBrainz"
     candidates = [data for ok, data in ((mb_ok, mb_data), (am_ok, am_data)) if ok]
@@ -114,6 +121,8 @@ def search_metadata(title, artist, album, local_track, local_disc, mbid_override
     )
     # Keep normalized output from every successful source so the UI can let
     # the user explicitly choose one after inspecting the comparison.
+    if failed_direct_lookups:
+        best["direct_lookup_warning"] = "；".join(title for title, _ in failed_direct_lookups)
     best["source_results"] = {
         data["metadata_source"]: dict(data)
         for data in candidates

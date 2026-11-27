@@ -1488,10 +1488,8 @@ class MusicEditorWindow(QMainWindow):
 
     def paste_mbid(self):
         text = QApplication.clipboard().text().strip()
-        if not text: return
-        match = re.search(r'([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})', text, re.IGNORECASE)
-        if match: self.input_mbid.setText(match.group(1).lower())
-        else: self.input_mbid.setText(text)
+        if text:
+            self.input_mbid.setText(text)
 
     @staticmethod
     def _extract_apple_collection_id(text):
@@ -3000,6 +2998,8 @@ class MusicEditorWindow(QMainWindow):
         )
 
     def _apply_album_source_preference(self, path, api_data, establish_default=False):
+        if api_data.get("is_direct_mbid") or api_data.get("is_direct_apple_collection_id"):
+            return api_data
         source_results = api_data.get("source_results", {})
         if not source_results:
             return api_data
@@ -3163,8 +3163,7 @@ class MusicEditorWindow(QMainWindow):
             cache_obj = self.api_cache[paths[0]]
             api_data = self._apply_album_source_preference(paths[0], cache_obj["api_data"])
             self.last_fetch_success = True
-            self.mb_status_label.setText(cache_obj["status_text"])
-            self.mb_status_label.setStyleSheet("color: #27ae60; font-size: 12pt; font-weight: bold; padding: 5px;")
+            self._show_metadata_result_status(api_data, cached_text=cache_obj["status_text"])
             self.mb_score_label.setText(cache_obj["score_text"])
             self.last_api_raw_json_list = cache_obj["raw_json_list"]
             self._fill_mb_panel(api_data)
@@ -3238,6 +3237,24 @@ class MusicEditorWindow(QMainWindow):
     def update_fetch_progress(self, text):
         self.mb_status_label.setText(text)
 
+    def _show_metadata_result_status(self, api_data, *, source=None, apply_hint=False, cached_text=None):
+        warning = api_data.get("direct_lookup_warning")
+        color = "#e67e22" if warning else "#27ae60"
+        text = cached_text
+        if text is None:
+            source = source or api_data.get("metadata_source", "信息源")
+            if warning and (api_data.get("is_direct_mbid") or api_data.get("is_direct_apple_collection_id")):
+                text = f"已采用 {source}；{warning}"
+            elif warning:
+                text = f"{warning}；{source} 备选"
+            else:
+                text = f"✅ 已采用 {source}"
+            if apply_hint:
+                text += "（Enter 应用）"
+        self.mb_status_label.setText(text)
+        self.mb_status_label.setStyleSheet(f"color: {color}; font-size: 12pt; font-weight: bold; padding: 5px;")
+        return text
+
     def on_fetch_finished(self, success, api_data, raw_json_list, msg, file_path, request_id, cancelled):
         if request_id != self._active_metadata_search_id:
             self._cancelled_metadata_search_ids.discard(request_id)
@@ -3258,10 +3275,7 @@ class MusicEditorWindow(QMainWindow):
         if success:
             self.last_fetch_success = True
             api_data = self._apply_album_source_preference(file_path, api_data, establish_default=True)
-            source = api_data.get("metadata_source", "信息源")
-            status_text = f"✅ 已采用 {source}（Enter 应用）"
-            self.mb_status_label.setText(status_text)
-            self.mb_status_label.setStyleSheet("color: #27ae60; font-size: 12pt; font-weight: bold; padding: 5px;")
+            status_text = self._show_metadata_result_status(api_data, apply_hint=True)
             
             score = api_data.get("match_score", 0.0)
             score_text = ""
@@ -3341,13 +3355,12 @@ class MusicEditorWindow(QMainWindow):
         self._current_metadata_source = source
         self._set_available_sources(self.available_source_results, source)
         self.album_source_preferences[self._album_source_key(self.current_api_file_path)] = source
-        self.mb_status_label.setText(f"✅ 已采用 {source}")
-        self.mb_status_label.setStyleSheet("color: #27ae60; font-size: 12pt; font-weight: bold; padding: 5px;")
+        status_text = self._show_metadata_result_status(selected, source=source)
         self.mb_score_label.setText(f"Match Confidence: {selected.get('match_score', 0.0):.0%}  |  {selected['source_comparison']}")
         cache_obj = self.api_cache.get(getattr(self, "current_api_file_path", ""))
         if cache_obj is not None:
             cache_obj["api_data"] = selected
-            cache_obj["status_text"] = self.mb_status_label.text()
+            cache_obj["status_text"] = status_text
             cache_obj["score_text"] = self.mb_score_label.text()
         editor_after = self._capture_editor_state()
         self.undo_manager.push(EditorUndoCommand(

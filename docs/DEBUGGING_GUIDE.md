@@ -196,11 +196,12 @@ For MusicBrainz, inspect:
 - release search query tier and whether `_release_search_cache` hit;
 - album 75% / artist 25% release score and 0.25 threshold;
 - fallback recording release choice;
+- whether the pasted value was a release URL, a recording URL, or a bare UUID; only a bare UUID can try the recording endpoint after a release 404;
 - release MBID and tracklist cache hit;
 - local numeric track/disc after `safe_int()`;
 - track title/artist score plus numeric bonuses;
 - recording detail, composer relations, date fallback, and artist identities;
-- each 1 s cancellable pacing wait, 10 s request, status/error, and cancellation checkpoint.
+- each 1 s cancellable pacing wait, 10 s request, status/error, and cancellation checkpoint; direct MBID requests retry once on HTTP 503.
 
 For Apple, inspect:
 
@@ -215,6 +216,8 @@ For Apple, inspect:
 - album/collection/track cache keys, 12 s network errors, and cancellation checkpoints.
 
 For combined selection, inspect both `engine_match_score` and `source_quality_score`. The latter deliberately excludes track/disc bonuses. Verify title 50%, artist 20%, album 30%, exact-presentation contribution, direct-ID precedence, and MusicBrainz tie-breaking.
+
+If a specified ID yields only the other source, inspect the direct-lookup failure entry in the metadata trace. A screenshot with only one source score cannot distinguish an HTTP error from another lookup failure. If both sources are present, check whether the result has a direct-ID flag before investigating the remembered album preference.
 
 For artist-name issues, record home-country evidence, canonical/alias matches, Japanese evidence, every existing Apple candidate, and the rule/DeepSeek decision. DeepSeek must return only a candidate country and code must map it to an existing candidate. Its cache key does not include identity evidence, and its request is not cooperatively cancellable.
 

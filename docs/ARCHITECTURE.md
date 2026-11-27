@@ -238,7 +238,7 @@ No format other than MP3 and FLAC is supported by scan/tag/write/restore code.
 
 ### MusicBrainz
 
-`search_mb()` accepts fuzzy clues or an explicit release/recording MBID. A direct recording request uses `/recording/{id}?inc=releases+artist-credits+work-rels+artist-rels`; it takes the first returned release. A direct release ID skips release search but still selects a track from that release.
+`search_mb()` accepts fuzzy clues or an explicit release/recording MBID. The clipboard preserves the entity type in a URL. A bare UUID looks up `/release/{id}` first and tries `/recording/{id}` only if the release request returns HTTP 404. Typed URLs do not try the other entity. A direct recording request uses `/recording/{id}?inc=releases+artist-credits+work-rels+artist-rels`; it takes the first returned release. A direct release ID skips release search but still selects a track from that release.
 
 Normal matching is three-stage:
 
@@ -246,7 +246,7 @@ Normal matching is three-stage:
 2. If no release is found, search `/recording` by title/artist and choose a linked release using album 60% and artist 40%.
 3. Fetch `/release/{id}?inc=recordings+artist-credits`, score tracks as title 75% and artist 25%, then add 2.0 for an exact numeric track match and 0.5 for an exact numeric disc match. Unless `only_album` or direct release mode applies, reject below 0.35. Fetch the chosen recording detail for final title/artist, composer relations, and date fallback.
 
-Artist identities come from `/artist/{id}?inc=aliases`, producing MBID, canonical name, country, aliases, locale, and primary flags. Requests use 10 s timeouts and a cancellable 1 s wait before MusicBrainz calls. There is no general retry loop. Raw JSON/status records are accumulated for the debug dialog.
+Artist identities come from `/artist/{id}?inc=aliases`, producing MBID, canonical name, country, aliases, locale, and primary flags. Requests use 10 s timeouts and a cancellable 1 s wait before MusicBrainz calls. Direct entity lookups retry the same request once on HTTP 503 after a cancellable 2 s delay. Ordinary fuzzy matching and optional enrichment do not retry. Raw JSON/status records are accumulated for the debug dialog.
 
 Module caches cover release search keys, release tracklists by release ID, recording details by recording ID, and artist identity by artist MBID. `no_cache=True` bypasses reads but successful calls still populate caches.
 
@@ -268,7 +268,7 @@ Album search, collection lookup, and track lookup each have process-global cache
 
 Track/disc bonuses are intentionally excluded from cross-source quality. A direct MBID or direct Apple collection ID receives normalized quality 1.0. If both direct overrides are supplied and MusicBrainz succeeds, the explicit MBID takes precedence. Otherwise explicit Apple wins when successful; fuzzy ties prefer MusicBrainz because it provides relationship and Cover Art Archive evidence.
 
-Selection is result-level, not an automatic field-by-field merge. The UI retains both normalized dictionaries in `source_results`, permits explicit source switching, and permits later per-field application.
+Selection is result-level, not an automatic field-by-field merge. A successful direct result takes precedence over the remembered album source when first displayed and when reselected from cache, without changing that preference. The UI retains both normalized dictionaries in `source_results`, permits explicit source switching, and permits later per-field application. If a direct lookup fails, the combiner records the error in the debug trace; a result from the other source remains available with a visible warning.
 
 ## 9. Artist-name resolution
 

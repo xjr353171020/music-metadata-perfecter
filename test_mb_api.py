@@ -1,6 +1,9 @@
 import unittest
+from unittest.mock import Mock, patch
+from urllib.parse import urlsplit
 
-from mb_api import parse_artist_credit, select_release_track_title
+from mb_api import parse_artist_credit, search_mb, select_release_track_title
+from search_cancellation import SearchCancelled
 
 
 class MusicBrainzNormalizationTests(unittest.TestCase):
@@ -33,6 +36,75 @@ class MusicBrainzNormalizationTests(unittest.TestCase):
             "Lady Lady Lady",
         )
         self.assertEqual(select_release_track_title("", "Recording"), "Recording")
+
+
+class MusicBrainzDirectLookupTests(unittest.TestCase):
+    MBID = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+
+    def test_bare_recording_mbid_retries_only_after_release_404(self):
+        mbid = self.MBID
+        release_id = "7bef2c32-bd2b-420c-b97f-c7e1c20a55e9"
+        recording = Mock(status_code=200, **{"json.return_value": {
+            "title": "Exact recording", "releases": [{"id": release_id}],
+        }})
+        with (
+            patch("mb_api.cancellable_wait"),
+            patch("mb_api.requests.get", side_effect=[Mock(status_code=404), recording]) as lookup,
+        ):
+            success, data, _, message = search_mb("", "", "", "", "", mbid.upper(), no_cache=True)
+
+        self.assertEqual([urlsplit(call.args[0]).path for call in lookup.call_args_list], [
+            f"/ws/2/release/{mbid}", f"/ws/2/recording/{mbid}",
+        ])
+        self.assertTrue(success, message)
+        self.assertTrue(data["is_direct_mbid"])
+        self.assertEqual(data["title"], "Exact recording")
+        self.assertEqual(data["release_id"], release_id)
+
+    def test_release_lookup_does_not_guess_entity_on_other_errors_or_typed_url(self):
+        mbid = self.MBID
+        for value, status in ((mbid, 500), (f"https://musicbrainz.org/release/{mbid}", 404)):
+            with (
+                self.subTest(value=value, status=status),
+                patch("mb_api.cancellable_wait"),
+                patch("mb_api.requests.get", return_value=Mock(status_code=status)) as lookup,
+            ):
+                success, _, _, message = search_mb("", "", "", "", "", value, no_cache=True)
+
+                lookup.assert_called_once()
+                self.assertEqual(urlsplit(lookup.call_args.args[0]).path, f"/ws/2/release/{mbid}")
+                self.assertFalse(success)
+                self.assertIn(str(status), message)
+
+    def test_direct_release_retries_same_mbid_after_503(self):
+        mbid = self.MBID
+        release = Mock(status_code=200, **{"json.return_value": {
+            "title": "Exact album",
+            "media": [{"tracks": [{"title": "Exact track", "number": "1"}]}],
+        }})
+        with (
+            patch("mb_api._release_tracklist_cache", {}),
+            patch("mb_api.cancellable_wait"),
+            patch("mb_api.requests.get", side_effect=[Mock(status_code=503), release]) as lookup,
+        ):
+            success, data, _, message = search_mb("", "", "", "1", "", mbid, no_cache=True)
+
+        self.assertTrue(success, message)
+        self.assertEqual(data["title"], "Exact track")
+        self.assertEqual(data["release_id"], mbid)
+        self.assertEqual([urlsplit(call.args[0]).path for call in lookup.call_args_list], [
+            f"/ws/2/release/{mbid}", f"/ws/2/release/{mbid}",
+        ])
+
+    def test_cancel_during_direct_lookup_backoff_prevents_retry(self):
+        with (
+            patch("mb_api.cancellable_wait", side_effect=[None, SearchCancelled()]),
+            patch("mb_api.requests.get", return_value=Mock(status_code=503)) as lookup,
+        ):
+            with self.assertRaises(SearchCancelled):
+                search_mb("", "", "", "1", "", self.MBID, no_cache=True)
+
+        lookup.assert_called_once()
 
 
 if __name__ == "__main__":
