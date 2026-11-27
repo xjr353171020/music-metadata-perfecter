@@ -50,6 +50,13 @@ class ThemeRenderingTests(unittest.TestCase):
         self.assertIn(f"background-color: {DARK_COLORS.debug_surface}", rendered)
         self.assertIn(f"color: {DARK_COLORS.debug_text}", rendered)
 
+    def test_application_stylesheet_prefers_latin_punctuation_font(self):
+        stylesheet = build_application_stylesheet(ThemeMode.LIGHT)
+        self.assertIn(
+            "font-family: 'Segoe UI', 'Yu Gothic UI', 'Microsoft YaHei UI', 'Microsoft YaHei';",
+            stylesheet,
+        )
+
     def test_application_stylesheet_contains_dark_palette_values(self):
         stylesheet = build_application_stylesheet(ThemeMode.DARK)
         self.assertIn(DARK_COLORS.window, stylesheet)
