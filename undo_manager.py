@@ -153,6 +153,7 @@ class SavedFileChange:
     path: str
     before: ManagedMetadataSnapshot
     after: ManagedMetadataSnapshot
+    cover_only: bool = False
 
 
 @dataclass
@@ -200,6 +201,7 @@ class SavedMetadataTransaction:
                     path=change.path,
                     before=change.after,
                     after=change.before,
+                    cover_only=change.cover_only,
                 )
                 for change in self.restored_changes.values()
             ),

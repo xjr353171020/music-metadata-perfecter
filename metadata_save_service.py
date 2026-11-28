@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from hashlib import sha256
 from typing import Any, Callable, Mapping
 
 from audio_tagger import AudioTagger
+from cover_resize import resize_cover_to_jpeg
+from file_workflow import list_audio_files
 from save_plan import SaveItem, SavePlan
 from undo_manager import ManagedMetadataSnapshot, SavedFileChange
 
@@ -19,6 +22,13 @@ class SaveResult:
     successful_items: list[SaveItem] = field(default_factory=list)
     failed_items: list[SaveItem] = field(default_factory=list)
     before_metadata: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+
+@dataclass
+class CoverResizeResult:
+    saved: SaveResult
+    no_cover_count: int
+    compatible_count: int
 
 
 @dataclass
@@ -40,6 +50,44 @@ class MetadataSaveService:
     def _read_managed(tagger):
         reader = getattr(tagger, "read_managed_tags", tagger.read_tags)
         return reader()
+
+    def execute_cover_resize(
+        self,
+        directory: str,
+        target_size: tuple[int, int],
+        progress_callback: Callable[[int, int, str, str], None] | None = None,
+    ) -> CoverResizeResult:
+        paths = list_audio_files(directory)
+        items = []
+        errors = {}
+        no_cover_count = compatible_count = 0
+        for current, path in enumerate(paths, start=1):
+            if progress_callback:
+                progress_callback(current, len(paths), path, "cover_scan")
+            try:
+                cover, mime = self._tagger_factory(path).read_cover()
+                if cover is None:
+                    no_cover_count += 1
+                    continue
+                jpeg = resize_cover_to_jpeg(cover, target_size)
+                if jpeg == cover and mime.lower() == "image/jpeg":
+                    compatible_count += 1
+                    continue
+                items.append(SaveItem(
+                    path=path, metadata={}, cover_data=jpeg, write_cover=True,
+                    kind="cover_resize", expected_cover_hash=sha256(cover).hexdigest(),
+                ))
+            except Exception as exc:
+                errors[path] = str(exc)
+
+        def report_write(current, total, item):
+            if progress_callback:
+                progress_callback(current, total, item.path, item.kind)
+
+        saved = self.execute(SavePlan(tuple(items)), progress_callback=report_write)
+        saved.failed_files.extend(errors)
+        saved.errors.update(errors)
+        return CoverResizeResult(saved, no_cover_count, compatible_count)
 
     def execute(
         self,
@@ -86,8 +134,17 @@ class MetadataSaveService:
 
             try:
                 tagger = taggers[item.path]
-                tagger.update_tags(payload)
-                result.saved_metadata[item.path] = self._read_managed(tagger)
+                if item.kind == "cover_resize":
+                    before_cover = result.before_metadata[item.path].get("cover_data")
+                    if before_cover is None or sha256(before_cover).hexdigest() != item.expected_cover_hash:
+                        raise ValueError("内嵌封面已被修改")
+                    tagger.replace_cover_data(item.cover_data, before_cover)
+                else:
+                    tagger.update_tags(payload)
+                saved = self._read_managed(tagger)
+                if item.kind == "cover_resize" and saved.get("cover_data") != item.cover_data:
+                    raise OSError("写入后的封面与目标图像不一致")
+                result.saved_metadata[item.path] = saved
             except Exception as exc:
                 result.failed_files.append(item.path)
                 result.errors[item.path] = str(exc)
@@ -133,7 +190,10 @@ class MetadataRestoreService:
                     result.errors[change.path] = "File metadata changed after this save"
                     continue
 
-                tagger.restore_managed_tags(change.before)
+                if change.cover_only:
+                    tagger.replace_cover_data(change.before.cover_data, change.after.cover_data)
+                else:
+                    tagger.restore_managed_tags(change.before)
                 restored = self._read_managed(tagger)
                 restored_snapshot = ManagedMetadataSnapshot.from_metadata(restored)
                 if restored_snapshot.fingerprint() != change.before.fingerprint():

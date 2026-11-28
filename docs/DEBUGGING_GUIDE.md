@@ -279,6 +279,8 @@ Important current behavior:
 - progress is emitted before dependency evaluation;
 - save/restore workers are not cancellable.
 
+For directory cover resizing, check the configured width and height, original embedded image format and orientation, and the preparation and write counts. Compare the decoded JPEG dimensions with the target, then inspect the picture MIME and MP3 ID3 version after read-back. A changed cover between scan and write appears as a per-file failure. `test_cover_resize.py` covers the image transformation and the real tag round trip with `ffmpeg` fixtures.
+
 Use the existing targeted suite:
 
 ```text

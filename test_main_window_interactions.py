@@ -3,18 +3,20 @@ import os
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PyQt6.QtCore import QAbstractAnimation, QEvent, QThread, Qt, pyqtSignal
 from PyQt6.QtGui import QKeyEvent
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QMessageBox
+from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox
 
 from main_window import MusicEditorWindow
-from metadata_save_service import MetadataSaveService
+from metadata_save_service import CoverResizeResult, MetadataSaveService, SaveResult
 from save_plan import SaveItem, SavePlan
+from ui_components import SettingsDialog
+from undo_manager import SavedMetadataTransaction
 
 
 class SlowTagger:
@@ -308,6 +310,54 @@ class WindowInteractionTests(unittest.TestCase):
             child.close()
             child.deleteLater()
             self.app.processEvents()
+
+    def test_cover_resize_size_persists_from_workflow_settings(self):
+        def change_size(dialog):
+            dialog.cover_width_input.setValue(230)
+            dialog.cover_height_input.setValue(250)
+            return QDialog.DialogCode.Accepted
+
+        with patch.object(SettingsDialog, "exec", change_size), patch(
+            "main_window.APP_SETTINGS", {}
+        ), patch("main_window.save_settings") as save, patch.object(
+            self.window, "load_file_list"
+        ) as reload:
+            self.window.open_settings()
+
+        settings = save.call_args.args[0]
+        self.assertEqual((settings["COVER_RESIZE_WIDTH"], settings["COVER_RESIZE_HEIGHT"]), (230, 250))
+        self.assertIn("230 × 250", self.window.btn_resize_covers.toolTip())
+        reload.assert_not_called()
+
+    def test_cover_resize_button_refreshes_cover_and_keeps_editor_draft(self):
+        path = self.window._loaded_selection_paths[0]
+        self.window.inputs["title"].setEditText("Unsaved title")
+        before = self.window.album_session.all_files_data[path]
+        after = dict(before, cover_data=b"resized cover")
+        item = SaveItem(path, {}, after["cover_data"], write_cover=True, kind="cover_resize")
+        saved = SaveResult(
+            success_files=[path], before_metadata={path: before}, saved_metadata={path: after},
+            successful_items=[item],
+        )
+        service = Mock(spec=MetadataSaveService)
+        service.execute_cover_resize.return_value = CoverResizeResult(saved, 0, 0)
+        self.window._save_service_factory = lambda: service
+        self.window.window_settings.update(COVER_RESIZE_WIDTH=250, COVER_RESIZE_HEIGHT=230)
+
+        with patch.object(QMessageBox, "information") as information:
+            self.window.btn_resize_covers.click()
+            self._wait_until(lambda: not self.window._save_in_progress)
+
+        self.assertEqual(service.execute_cover_resize.call_args.args, (self.window.music_dir, (250, 230)))
+        self.assertEqual(self.window._loaded_selection_paths, (path,))
+        self.assertEqual(self.window.inputs["title"].currentText(), "Unsaved title")
+        self.assertTrue(self.window._has_unsaved_metadata_changes())
+        self.assertEqual(self.window.current_cover_data, after["cover_data"])
+        self.assertFalse(self.window.cover_modified_in_batch)
+        self.assertIn("已处理 1 首", information.call_args.args[2])
+        transaction = self.window.undo_manager.peek()
+        self.assertIsInstance(transaction, SavedMetadataTransaction)
+        self.assertTrue(transaction.changes[path].cover_only)
 
     def test_successful_save_flashes_only_written_fields(self):
         for key, checkbox in self.window.checkboxes.items():

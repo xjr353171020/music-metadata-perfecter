@@ -8,6 +8,20 @@ import subprocess
 
 WINDOWS_COMMAND_LINE_LIMIT = 30000
 
+
+def list_audio_files(directory):
+    """Return the current directory's top-level MP3 and FLAC files."""
+    with os.scandir(directory) as entries:
+        return sorted(
+            (
+                entry.path for entry in entries
+                if os.path.splitext(entry.name)[1].lower() in {".mp3", ".flac"}
+                and entry.is_file(follow_symlinks=False)
+            ),
+            key=str.casefold,
+        )
+
+
 def get_bundled_exe_path():
     """
     智能获取 Ncm拖一拖.exe 的路径。

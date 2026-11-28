@@ -13,6 +13,7 @@
 - 同时检索 MusicBrainz 与 Apple Music / iTunes，并比较、切换整套候选来源。
 - 支持粘贴 MusicBrainz 发行版或录音链接、UUID，以及 Apple 专辑链接或数字 ID。精确结果优先显示；精确查找失败时会标注备选结果，原因可在元数据调试流查看。
 - 从 Apple 与 Cover Art Archive 获取封面，也支持剪贴板粘贴和画廊选择。
+- 批量将当前目录顶层 MP3 / FLAC 的内嵌封面转换为指定尺寸的 JPEG，适合为车机准备音乐文件。
 - 支持多文件编辑、临时专辑、字段锁和受约束的专辑字段同步。
 - 内置本地音频预览。
 - 使用 `Ctrl+S` 保存左侧编辑并保留当前曲目选择。
@@ -40,9 +41,12 @@ Windows x64 预构建版本发布在 [GitHub Releases](https://github.com/xjr353
 | --- | --- |
 | `MAIN_MUSIC_DIR` | 主曲库目录；只加载该目录顶层的 MP3 / FLAC |
 | `VIP_DOWNLOAD_DIR` | NCM 转换、移动和歌词清理工作流使用的下载目录 |
+| `COVER_RESIZE_WIDTH` / `COVER_RESIZE_HEIGHT` | 批量封面的宽和高，默认均为 250，每边支持 1–4096 像素 |
 | `DEEPSEEK_API_KEY` | 可选；只用于在已有 Apple 艺术家名称候选之间裁决，不会生成新的元数据 |
 
 `DEEPSEEK_API_KEY` 可通过同名环境变量提供。若在设置窗口中填写，它会以明文写入本机 `settings.json`。
+
+在「文件与工作流 → 设置工作目录」中修改「批量封面尺寸」，例如 230 × 250。随后点击「批量缩放封面」。程序等比缩放、居中补黑边，生成精确尺寸的非渐进式 RGB JPEG。无封面和已符合要求的文件会跳过。批量写入可在当前会话的撤销历史容量内用 `Ctrl+Z` 恢复。
 
 ## 数据安全
 

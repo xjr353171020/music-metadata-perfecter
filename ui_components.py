@@ -6,11 +6,13 @@ from PyQt6.QtWidgets import (QWidget, QDialog, QVBoxLayout, QHBoxLayout, QGridLa
                              QPushButton, QLineEdit, QFormLayout, QTextEdit, 
                              QFileDialog, QLabel, QMessageBox, QListWidget,
                              QListWidgetItem, QProgressBar, QScrollArea, QScroller,
-                             QSplitter, QStackedWidget)
+                             QSplitter, QSpinBox, QStackedWidget)
 from PyQt6.QtGui import QPainter, QColor
 from PyQt6.QtCore import Qt, QTimer
 
-from config import APP_SETTINGS, APP_VERSION
+from config import (
+    APP_SETTINGS, APP_VERSION, MAX_COVER_RESIZE_DIMENSION, get_cover_resize_size,
+)
 
 
 def build_debug_log_filename(log_prefix, now=None):
@@ -159,6 +161,21 @@ class SettingsDialog(QDialog):
         self.deepseek_key_input.setEchoMode(QLineEdit.EchoMode.Password)
         self.deepseek_key_input.setPlaceholderText("可留空；也可使用环境变量 DEEPSEEK_API_KEY")
         layout.addRow("DeepSeek API Key:", self.deepseek_key_input)
+        width, height = get_cover_resize_size(settings)
+        self.cover_width_input = QSpinBox()
+        self.cover_height_input = QSpinBox()
+        self.cover_width_input.setAccessibleName("批量封面宽度")
+        self.cover_height_input.setAccessibleName("批量封面高度")
+        for spin_box, value in ((self.cover_width_input, width), (self.cover_height_input, height)):
+            spin_box.setRange(1, MAX_COVER_RESIZE_DIMENSION)
+            spin_box.setValue(value)
+        cover_size_row = QHBoxLayout()
+        cover_size_row.addWidget(self.cover_width_input)
+        cover_size_row.addWidget(QLabel("×"))
+        cover_size_row.addWidget(self.cover_height_input)
+        cover_size_row.addWidget(QLabel("像素（宽 × 高）"))
+        cover_size_row.addStretch()
+        layout.addRow("批量封面尺寸", cover_size_row)
         btn_save = QPushButton("💾 保存设置")
         btn_save.setStyleSheet("background-color: #27ae60; color: white; font-weight: bold; padding: 8px;")
         btn_save.clicked.connect(self.accept)

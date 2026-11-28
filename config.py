@@ -24,11 +24,25 @@ APP_DIR = get_application_path()
 SETTINGS_FILE = os.path.join(APP_DIR, "settings.json")
 APP_ICON_PATH = get_bundled_resource_path("assets", "app_icon.png")
 
+MAX_COVER_RESIZE_DIMENSION = 4096
 DEFAULT_SETTINGS = {
     "VIP_DOWNLOAD_DIR": r"E:\CloudMusic\VipSongsDownload",
     "MAIN_MUSIC_DIR": r"E:\CloudMusic",
-    "DEEPSEEK_API_KEY": ""
+    "DEEPSEEK_API_KEY": "",
+    "COVER_RESIZE_WIDTH": 250,
+    "COVER_RESIZE_HEIGHT": 250,
 }
+
+
+def get_cover_resize_size(settings):
+    def dimension(key):
+        value = settings.get(key)
+        if type(value) is int and 1 <= value <= MAX_COVER_RESIZE_DIMENSION:
+            return value
+        return DEFAULT_SETTINGS[key]
+
+    return dimension("COVER_RESIZE_WIDTH"), dimension("COVER_RESIZE_HEIGHT")
+
 
 def load_settings():
     if os.path.exists(SETTINGS_FILE):

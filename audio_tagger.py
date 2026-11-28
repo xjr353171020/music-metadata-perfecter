@@ -22,6 +22,47 @@ class AudioTagger:
     def __init__(self, file_path):
         self.file_path = file_path
 
+    @staticmethod
+    def _primary_picture(pictures):
+        # Do not use serialized APIC order, which can change when a frame shrinks.
+        return min(pictures, key=lambda picture: (picture.type != 3, picture.desc), default=None)
+
+    def _open_with_picture(self):
+        ext = os.path.splitext(self.file_path)[1].lower()
+        if ext == ".mp3":
+            audio = MP3(self.file_path, ID3=ID3, translate=False)
+            pictures = audio.tags.getall("APIC") if audio.tags is not None else []
+        elif ext == ".flac":
+            audio = FLAC(self.file_path)
+            pictures = audio.pictures
+        else:
+            raise ValueError(f"Unsupported audio format: {ext}")
+        return audio, self._primary_picture(pictures)
+
+    def read_cover(self):
+        _, picture = self._open_with_picture()
+        return (picture.data, picture.mime) if picture is not None else (None, "")
+
+    def replace_cover_data(self, cover_data, expected_cover):
+        """Replace the selected picture in place, including during cover-only undo."""
+        audio, picture = self._open_with_picture()
+        if picture is None or picture.data != expected_cover:
+            raise ValueError("内嵌封面已被修改")
+
+        with Image.open(io.BytesIO(cover_data)) as image:
+            picture.mime = image.get_format_mimetype() or "application/octet-stream"
+            if isinstance(audio, FLAC):
+                picture.width, picture.height = image.size
+                picture.depth = len(image.getbands()) * 8
+                picture.colors = 0
+        picture.data = cover_data
+        if isinstance(audio, MP3):
+            # Keep v2.3/v2.4 tags in their original version and avoid frame translation.
+            v2_version = 4 if audio.tags.version[1] == 4 else 3
+            audio.save(v2_version=v2_version, v23_sep=None)
+        else:
+            audio.save()
+
     def _normalize_va(self, val):
         if not val: return ""
         if re.sub(r'[\.\s]', '', val).upper() == 'VA':
@@ -77,9 +118,9 @@ class AudioTagger:
                             comments.append(f"{txxx.desc}: {txxx.text[0]}")
                     data["comment"] = "\\\\".join([str(c) for c in comments if c])
                     
-                    apic_frames = t.getall("APIC")
-                    if apic_frames:
-                        data["cover_data"] = apic_frames[0].data
+                    picture = self._primary_picture(t.getall("APIC"))
+                    if picture is not None:
+                        data["cover_data"] = picture.data
             except Exception as e:
                 print(f"读取 MP3 失败: {e}")
                 
@@ -106,8 +147,9 @@ class AudioTagger:
                         comments.extend(v)
                 data["comment"] = "\\\\".join([str(c) for c in comments if c])
                 
-                if audio.pictures:
-                    data["cover_data"] = audio.pictures[0].data
+                picture = self._primary_picture(audio.pictures)
+                if picture is not None:
+                    data["cover_data"] = picture.data
             except Exception as e:
                 print(f"读取 FLAC 失败: {e}")
                 

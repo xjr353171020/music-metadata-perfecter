@@ -24,13 +24,14 @@ from PyQt6.QtCore import (
 from audio_tagger import AudioTagger
 from album_session import AlbumSession
 from album_initials import album_initial, album_navigation_sort_key
-from config import APP_NAME, APP_SETTINGS, save_settings
+from config import APP_NAME, APP_SETTINGS, get_cover_resize_size, save_settings
 from filename_clue import FILENAME_CLUE_FIELDS, FilenameClueSource
 from file_workflow import convert_ncm_files, delete_ncm_files, list_ncm_files, move_audio_files, clean_lrc_files
 from metadata_save_service import MetadataRestoreService, MetadataSaveService
 from save_plan import SavePlanRequest, build_save_plan
 from ui_components import FileLoadProgressDialog, LoadingOverlay, SettingsDialog, DebugDialog
 from background_workers import (
+    CoverResizeWorker,
     FetchWorker,
     FileLoaderWorker,
     FilenameClueWorker,
@@ -265,6 +266,10 @@ class MusicEditorWindow(QMainWindow):
         workflow_btn_style = "padding: 10px; font-size: 10pt; font-weight: bold; border-radius: 4px; border: 1px solid #bdc3c7; background-color: #f8f9fa;"
         btn_settings = QPushButton("⚙️ 设置工作目录"); btn_settings.setStyleSheet(workflow_btn_style); btn_settings.clicked.connect(self.open_settings)
         self.btn_reload_library = QPushButton("🔄 重新读取音乐目录"); self.btn_reload_library.setStyleSheet(workflow_btn_style); self.btn_reload_library.clicked.connect(self.load_file_list)
+        self.btn_resize_covers = QPushButton("批量缩放封面")
+        self.btn_resize_covers.setStyleSheet(workflow_btn_style)
+        self.btn_resize_covers.clicked.connect(self.run_cover_resize)
+        self._update_cover_resize_tooltip()
         btn_convert = QPushButton("🔄 1. 解密 NCM"); btn_convert.setStyleSheet(workflow_btn_style); btn_convert.clicked.connect(self.run_convert)
         btn_move = QPushButton("🚚 2. 移动至曲库"); btn_move.setStyleSheet(workflow_btn_style); btn_move.clicked.connect(self.run_move)
         btn_delete_ncm = QPushButton("🗑️ 删除 NCM"); btn_delete_ncm.setStyleSheet("padding: 10px; font-weight: bold; border-radius: 4px; border: 1px solid #e74c3c; background-color: #fdfbfb; color: #c0392b;"); btn_delete_ncm.clicked.connect(self.confirm_delete_ncm)
@@ -274,7 +279,12 @@ class MusicEditorWindow(QMainWindow):
         
         ops_layout = QHBoxLayout(); ops_layout.addWidget(btn_convert); ops_layout.addWidget(btn_move)
         secondary_ops_layout = QHBoxLayout(); secondary_ops_layout.addWidget(btn_new_window); secondary_ops_layout.addWidget(btn_delete_ncm)
-        tools_layout.addWidget(btn_settings); tools_layout.addWidget(self.btn_reload_library); tools_layout.addLayout(ops_layout); tools_layout.addLayout(secondary_ops_layout); tools_layout.addWidget(btn_clean_lrc)
+        tools_layout.addWidget(btn_settings)
+        tools_layout.addWidget(self.btn_reload_library)
+        tools_layout.addWidget(self.btn_resize_covers)
+        tools_layout.addLayout(ops_layout)
+        tools_layout.addLayout(secondary_ops_layout)
+        tools_layout.addWidget(btn_clean_lrc)
         workflow_section_layout.addWidget(self.workflow_content)
         self.workflow_animation = QPropertyAnimation(self.workflow_content, b"maximumHeight", self)
         self.workflow_animation.setDuration(160)
@@ -1819,11 +1829,73 @@ class MusicEditorWindow(QMainWindow):
             self.window_settings["VIP_DOWNLOAD_DIR"] = dlg.ncm_input.text()
             self.window_settings["MAIN_MUSIC_DIR"] = dlg.main_input.text()
             self.window_settings["DEEPSEEK_API_KEY"] = dlg.deepseek_key_input.text()
+            self.window_settings["COVER_RESIZE_WIDTH"] = dlg.cover_width_input.value()
+            self.window_settings["COVER_RESIZE_HEIGHT"] = dlg.cover_height_input.value()
             APP_SETTINGS.update(self.window_settings)
             save_settings(APP_SETTINGS)
+            self._update_cover_resize_tooltip()
             if self.music_dir != self.window_settings["MAIN_MUSIC_DIR"]:
                 self.music_dir = self.window_settings["MAIN_MUSIC_DIR"]
                 self.load_file_list()
+
+    def _update_cover_resize_tooltip(self):
+        width, height = get_cover_resize_size(self.window_settings)
+        self.btn_resize_covers.setToolTip(
+            f"将当前目录顶层 MP3 / FLAC 的内嵌封面改为 {width} × {height} 像素 JPEG，"
+            "等比缩放并居中补黑边。"
+        )
+
+    def run_cover_resize(self):
+        loader = getattr(self, "loader_worker", None)
+        if (
+            self._save_in_progress
+            or self._undo_in_progress
+            or (loader is not None and loader.isRunning())
+            or self.is_metadata_search_running()
+            or self.is_cover_search_running()
+            or self.is_filename_clue_analysis_running()
+        ):
+            return
+        worker = CoverResizeWorker(
+            self.music_dir, get_cover_resize_size(self.window_settings),
+            service=self._save_service_factory(), parent=self,
+        )
+        self._start_save_worker(
+            worker, self._finish_cover_resize, self._handle_cover_resize_failure,
+            "正在批量缩放封面", "正在读取目录…", 0,
+        )
+
+    def _handle_cover_resize_failure(self, error):
+        self._finish_cover_resize(None, error)
+
+    def _finish_cover_resize(self, result, worker_error=""):
+        try:
+            self._close_operation_progress_dialog()
+            if result is None:
+                QMessageBox.warning(self, "批量缩放封面失败", worker_error)
+                return
+            saved = result.saved
+            self._refresh_resized_covers(saved.saved_metadata)
+            self._record_saved_changes(saved, cover_only=True)
+            self._editor_baseline = self._capture_editor_state()
+            summary = (
+                f"已处理 {len(saved.success_files)} 首，"
+                f"已有合格封面 {result.compatible_count} 首，"
+                f"无内嵌封面 {result.no_cover_count} 首，失败 {len(saved.failed_files)} 首。"
+            )
+            if saved.failed_files:
+                details = [
+                    f"{os.path.basename(path)} — {saved.errors[path]}"
+                    for path in saved.failed_files[:10]
+                ]
+                if len(saved.failed_files) > len(details):
+                    details.append(f"另有 {len(saved.failed_files) - len(details)} 首失败。")
+                QMessageBox.warning(self, "批量缩放封面结果", "\n".join([summary, "", *details]))
+            else:
+                QMessageBox.information(self, "批量缩放封面结果", summary)
+        finally:
+            self._save_in_progress = False
+            self._set_save_controls_enabled(True)
 
     def run_convert(self):
         self.setCursor(Qt.CursorShape.WaitCursor)
@@ -2317,6 +2389,9 @@ class MusicEditorWindow(QMainWindow):
     def _finish_saved_transaction_undo(self, result, worker_error=""):
         transaction = getattr(self, "_undo_transaction", None)
         is_redo = getattr(self, "_undo_is_redo", False)
+        cover_only = bool(transaction and all(
+            change.cover_only for change in transaction.changes.values()
+        ))
         try:
             self._close_operation_progress_dialog()
             if result is None:
@@ -2328,11 +2403,14 @@ class MusicEditorWindow(QMainWindow):
                 )
                 return
 
-            for path, metadata in result.restored_metadata.items():
-                self.album_session.all_files_data[path] = metadata
-                item = self._track_item_cache.get(path)
-                if item:
-                    item.setData(Qt.ItemDataRole.UserRole + 1, None)
+            if cover_only:
+                self._refresh_resized_covers(result.restored_metadata)
+            else:
+                for path, metadata in result.restored_metadata.items():
+                    self.album_session.all_files_data[path] = metadata
+                    item = self._track_item_cache.get(path)
+                    if item:
+                        item.setData(Qt.ItemDataRole.UserRole + 1, None)
             restored_paths = list(result.success_files)
             restored_album_paths = {
                 path
@@ -2342,9 +2420,10 @@ class MusicEditorWindow(QMainWindow):
                 and transaction.changes[path].before.album
                 != transaction.changes[path].after.album
             }
-            self._sync_selected_metadata_after_write(result.restored_metadata)
-            self._invalidate_metadata_caches(restored_paths)
-            self._refresh_sortable_metadata(preserve_album_order=True)
+            if not cover_only:
+                self._sync_selected_metadata_after_write(result.restored_metadata)
+                self._invalidate_metadata_caches(restored_paths)
+                self._refresh_sortable_metadata(preserve_album_order=True)
             if is_redo:
                 self._session_modified_album_paths.update(restored_album_paths)
             else:
@@ -2367,12 +2446,13 @@ class MusicEditorWindow(QMainWindow):
                         )
                 else:
                     self.undo_manager.refresh_limits()
-            self.refresh_list_items()
-            self._refresh_saved_album_headers(
-                restored_album_paths, mark_modified=is_redo
-            )
-            if restored_paths:
-                self._select_paths_for_undo([restored_paths[0]])
+            if not cover_only:
+                self.refresh_list_items()
+                self._refresh_saved_album_headers(
+                    restored_album_paths, mark_modified=is_redo
+                )
+                if restored_paths:
+                    self._select_paths_for_undo([restored_paths[0]])
 
             details = []
             for path in result.conflict_files:
@@ -2397,7 +2477,8 @@ class MusicEditorWindow(QMainWindow):
             self._undo_transaction = None
             self._undo_is_redo = False
             self._editor_baseline = self._capture_editor_state()
-            self._selection_metadata_baseline = self._capture_selection_metadata_state()
+            if not cover_only:
+                self._selection_metadata_baseline = self._capture_selection_metadata_state()
 
     def _cleanup_restore_worker(self):
         worker = self.sender()
@@ -2967,6 +3048,32 @@ class MusicEditorWindow(QMainWindow):
         if len(selected_albums) == 1:
             self.album_session.last_selected_album = next(iter(selected_albums))
         self._refresh_pending_field_indicators()
+
+    def _refresh_resized_covers(self, metadata_by_path):
+        loaded = self.album_session.all_files_data
+        changed = {path: data for path, data in metadata_by_path.items() if path in loaded}
+        if not changed:
+            return
+        loaded.update(changed)
+        self._sync_selected_metadata_after_write(changed)
+        self._invalidate_metadata_caches(changed)
+        self._refresh_sortable_metadata(preserve_album_order=True)
+        self._rebuild_file_list(getattr(self, "full_sortable_list", []))
+
+        selected = self.album_session.selected_files_data
+        if not changed.keys() & selected.keys():
+            return
+        covers = [data.get("cover_data") for data in selected.values()]
+        mixed = any(cover != covers[0] for cover in covers)
+        cover = None if mixed else covers[0]
+        if not self.cover_modified_in_batch:
+            self.current_cover_data = cover
+            self._cover_is_mixed = mixed
+            self.update_cover_display(mixed)
+        if self._selection_metadata_baseline is not None:
+            self._selection_metadata_baseline = (
+                self._selection_metadata_baseline[0], cover, mixed, False,
+            )
 
     def _album_source_key(self, path):
         group_id = self.album_session.virtual_album_map.get(path)
@@ -3619,7 +3726,6 @@ class MusicEditorWindow(QMainWindow):
         ))
         if not plan.items:
             return
-        self._save_in_progress = True
         self._save_context = {
             "plan": plan,
             "items": items,
@@ -3628,9 +3734,17 @@ class MusicEditorWindow(QMainWindow):
             "field_updates": field_updates,
             "selected_paths": tuple(selected_paths),
         }
+        worker = SaveWorker(plan, service=self._save_service_factory(), parent=self)
+        self._start_save_worker(
+            worker, self._finish_save, self._handle_save_worker_failure,
+            "正在保存元数据", "正在准备保存...", len(plan.items),
+        )
+
+    def _start_save_worker(self, worker, on_finished, on_failed, title, label, total):
+        self._save_in_progress = True
         self._set_save_controls_enabled(False)
-        self.save_progress_dialog = QProgressDialog("正在准备保存...", None, 0, len(plan.items), self)
-        self.save_progress_dialog.setWindowTitle("正在保存元数据")
+        self.save_progress_dialog = QProgressDialog(label, None, 0, total, self)
+        self.save_progress_dialog.setWindowTitle(title)
         self.save_progress_dialog.setWindowModality(Qt.WindowModality.WindowModal)
         self.save_progress_dialog.setWindowFlag(Qt.WindowType.WindowCloseButtonHint, False)
         self.save_progress_dialog.setCancelButton(None)
@@ -3640,19 +3754,15 @@ class MusicEditorWindow(QMainWindow):
         self.save_progress_dialog.setValue(0)
         self.save_progress_dialog.show()
         self._center_dialog_on_window(self.save_progress_dialog)
-        self.save_worker = SaveWorker(
-            plan,
-            service=self._save_service_factory(),
-            parent=self,
-        )
+        self.save_worker = worker
         self.save_worker.progress_sig.connect(self._update_save_progress)
-        self.save_worker.finished_sig.connect(self._finish_save)
-        self.save_worker.failed_sig.connect(self._handle_save_worker_failure)
+        self.save_worker.finished_sig.connect(on_finished)
+        self.save_worker.failed_sig.connect(on_failed)
         self.save_worker.finished.connect(self._cleanup_save_worker)
         self.save_worker.start()
 
     def _set_save_controls_enabled(self, enabled):
-        for button in (self.btn_skip, self.btn_save_apply, self.btn_save_only):
+        for button in (self.btn_skip, self.btn_save_apply, self.btn_save_only, self.btn_resize_covers):
             button.setEnabled(enabled)
         search_enabled = enabled and not (
             self.is_metadata_search_running()
@@ -3666,7 +3776,11 @@ class MusicEditorWindow(QMainWindow):
         dialog = getattr(self, "save_progress_dialog", None)
         if not dialog:
             return
-        operation = "专辑同步" if kind == "sync" else "直接保存"
+        operation = {
+            "sync": "专辑同步",
+            "cover_scan": "检查封面",
+            "cover_resize": "写入封面",
+        }.get(kind, "直接保存")
         if kind == "restore":
             operation = (
                 "重做保存"
@@ -3740,23 +3854,7 @@ class MusicEditorWindow(QMainWindow):
             ]
             self._flash_saved_fields(successful_primary_items)
 
-            successful_changes = []
-            for item in result.successful_items:
-                before_metadata = result.before_metadata.get(item.path)
-                after_metadata = result.saved_metadata.get(item.path)
-                if before_metadata is None or after_metadata is None:
-                    continue
-                successful_changes.append(SavedFileChange(
-                    path=item.path,
-                    before=ManagedMetadataSnapshot.from_metadata(before_metadata),
-                    after=ManagedMetadataSnapshot.from_metadata(after_metadata),
-                ))
-            if successful_changes:
-                successful_paths = [change.path for change in successful_changes]
-                self.undo_manager.discard_editor_commands_for_paths(successful_paths)
-                self.undo_manager.push(
-                    SavedMetadataTransaction.create(successful_changes)
-                )
+            self._record_saved_changes(result)
 
             if set(context.get("selected_paths", ())).issubset(result.saved_metadata):
                 self.cover_modified_in_batch = False
@@ -3769,6 +3867,22 @@ class MusicEditorWindow(QMainWindow):
             self._save_in_progress = False
             self._set_save_controls_enabled(True)
             self._save_context = {}
+
+    def _record_saved_changes(self, result, cover_only=False):
+        changes = [
+            SavedFileChange(
+                path=path,
+                before=ManagedMetadataSnapshot.from_metadata(result.before_metadata[path]),
+                after=ManagedMetadataSnapshot.from_metadata(result.saved_metadata[path]),
+                cover_only=cover_only,
+            )
+            for path in result.success_files
+            if path in result.before_metadata and path in result.saved_metadata
+        ]
+        if changes:
+            if not cover_only:
+                self.undo_manager.discard_editor_commands_for_paths(change.path for change in changes)
+            self.undo_manager.push(SavedMetadataTransaction.create(changes))
 
     def _reconcile_filename_clue_draft_after_save(self, result):
         draft = self._filename_clue_draft

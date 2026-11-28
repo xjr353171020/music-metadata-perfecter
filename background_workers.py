@@ -247,6 +247,34 @@ class SaveWorker(QThread):
         self.finished_sig.emit(result)
 
 
+class CoverResizeWorker(QThread):
+    """Prepare and save a directory's embedded covers off the UI thread."""
+
+    progress_sig = pyqtSignal(int, int, str, str)
+    finished_sig = pyqtSignal(object)
+    failed_sig = pyqtSignal(str)
+
+    def __init__(self, directory, size, service=None, parent=None):
+        super().__init__(parent)
+        self.directory = directory
+        self.size = size
+        self.service = service or MetadataSaveService()
+
+    def run(self):
+        try:
+            result = self.service.execute_cover_resize(
+                self.directory,
+                self.size,
+                progress_callback=lambda current, total, path, stage: self.progress_sig.emit(
+                    current, total, os.path.basename(path), stage
+                ),
+            )
+        except Exception as exc:
+            self.failed_sig.emit(str(exc))
+            return
+        self.finished_sig.emit(result)
+
+
 class RestoreWorker(QThread):
     """Restore one saved-metadata transaction without blocking the GUI."""
 

@@ -62,8 +62,9 @@ For development without VS Code, the supported machine-local entry point is the 
 | `main_window.py` | `MusicEditorWindow`; UI construction, selection/editor coordination, worker lifecycle, source choice, save/undo reporting | All feature modules and Qt | New Provider algorithms, tag encoding, save/restore rules | High |
 | `album_session.py` | `AlbumSession`; loaded/selected metadata, virtual groups, locks, sync keys | stdlib only | Qt, network, filesystem mutation | Medium |
 | `save_plan.py` | `SavePlanRequest`, `SaveItem`, `SavePlan`, `build_save_plan`; pure primary/dependent write rules | stdlib only | Qt, taggers, filesystem I/O | High |
-| `metadata_save_service.py` | `MetadataSaveService`, `MetadataRestoreService`, result DTOs; snapshot, execute, read back, conflict-check | `audio_tagger`, `save_plan`, `undo_manager` | Widget state, Provider logic | High |
+| `metadata_save_service.py` | `MetadataSaveService`, `MetadataRestoreService`, result DTOs; prepare directory cover resize plans, snapshot, execute, read back, conflict-check | `audio_tagger`, `cover_resize`, `file_workflow`, `save_plan`, `undo_manager` | Widget state, Provider logic | High |
 | `audio_tagger.py` | `AudioTagger`; MP3 ID3 and FLAC read/update/exact managed restore | Mutagen; optional Pillow | UI, album sync, Provider matching | High |
+| `cover_resize.py` | Decode, fit and pad embedded artwork, and encode exact-size JPEG bytes | Pillow, stdlib | Qt, tag writes | Low |
 | `undo_manager.py` | Editor/saved snapshots, `SessionPatch`, saved transactions, LIFO undo/redo stacks and limits | stdlib only | Applying widgets or writing files | High |
 | `filename_clue.py` | `analyze_filename_clues()`; strict DeepSeek filename contract, evidence validation, cancellation checkpoints, and deterministic whole-result fallback | stdlib, `requests`, `config`, cancellation | Qt, Provider matching, tag writes, caches | High |
 | `metadata_api.py` | Run both Providers, normalize cross-source scores, select a default, retain both results | Provider adapters, cancellation | UI, tag writing | High |
@@ -71,7 +72,7 @@ For development without VS Code, the supported machine-local entry point is the 
 | `apple_music_api.py` | iTunes collection/track search, storefront strategy, matching, localization calls, caches | `requests`, MB similarity helpers, resolver, cancellation | UI, tag writes | High |
 | `artist_name_resolver.py` | Select an existing Apple artist variant; optional DeepSeek tie-break | `requests`, `config` | Inventing artist metadata, tag writes | High |
 | `search_cancellation.py` | `SearchCancelled`, event checks, cancellable wait | stdlib | UI reporting, request identity | Low |
-| `background_workers.py` | `FetchWorker`, `FilenameClueWorker`, `FileLoaderWorker`, `SaveWorker`, `RestoreWorker` and signal contracts | Qt, filename analysis, tagger, services, cancellation | Direct widget mutation | Medium |
+| `background_workers.py` | `FetchWorker`, `FilenameClueWorker`, `FileLoaderWorker`, `SaveWorker`, `CoverResizeWorker`, `RestoreWorker` and signal contracts | Qt, filename analysis, tagger, services, cancellation | Direct widget mutation | Medium |
 | `cover_fetch_worker.py` | `CoverFetchWorker`; Apple/CAA artwork requests, retry, cancellation, debug stats | Qt, `requests`; delayed MB similarity import | Gallery UI, tag persistence | High |
 | `cover_gallery.py` | `CoverGalleryDialog`; display candidates and return selected bytes | Qt | Network or tag writes | Low |
 | `library_widgets.py` | Touch-safe list/combo/index widgets and smooth scrolling | Qt | Metadata/session rules | Low |
@@ -409,6 +410,8 @@ Selection cover states are:
 
 Cover changes are editor-undoable, and saved cover state participates in filesystem restore fingerprints. There is no durable cover cache; only exact Apple artwork identity retained in `api_cache` can avoid a fuzzy lookup.
 
+The directory cover button runs `CoverResizeWorker` with the window's directory and configured width and height. The save service scans the top-level files for their persisted primary pictures, encodes centered, aspect-ratio-preserving JPEGs with black padding, then executes a `SavePlan` of independent cover-only items. A cover-byte fingerprint guards the gap between scanning and writing. The tagger prefers front artwork and uses description to break ties. It replaces the selected picture in place and saves MP3 files in their existing ID3v2.3 or ID3v2.4 version. Successful read-back updates the loaded and selected metadata and supports cover-only undo/redo in the existing history. The window refreshes the list and cover preview around the current editor draft.
+
 ## 14. Local file workflow
 
 `file_workflow.py` verifies these behaviors:
@@ -417,7 +420,7 @@ Cover changes are editor-undoable, and saved cover state participates in filesys
 - `delete_ncm_files()` permanently deletes the exact reviewed list. `MusicEditorWindow.confirm_delete_ncm()` displays a modal file list and explicit destructive confirmation first. This operation is not undoable.
 - `move_audio_files()` moves top-level MP3/FLAC files from the download directory to the main directory, creates the target, and avoids overwrites with ` (n)` suffixes. The current UI invokes it without a confirmation dialog. Moving is destructive to source paths and not undoable.
 - `clean_lrc_files()` permanently deletes top-level `.lrc` files in both configured directories. The current UI invokes it without confirmation and it is not undoable.
-- `SettingsDialog` edits download directory, music directory, and DeepSeek key. `save_settings()` writes UTF-8 JSON next to the source application or packaged executable. Changing the main directory triggers a reload.
+- `SettingsDialog` edits download directory, music directory, DeepSeek key, and the batch cover width and height. `save_settings()` writes UTF-8 JSON next to the source application or packaged executable. Changing the main directory triggers a reload.
 
 These helpers currently run synchronously under a wait cursor, so large operations can block the UI. Return success generally means the workflow ran, not that every individual conversion/move succeeded; individual failures are printed and counts can be lower than discovered files.
 

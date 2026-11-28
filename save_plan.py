@@ -20,6 +20,7 @@ class SaveItem:
     write_cover: bool = False
     kind: str = "primary"
     depends_on: str | None = None
+    expected_cover_hash: str | None = None
 
 
 @dataclass(frozen=True)
