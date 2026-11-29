@@ -39,22 +39,76 @@ class FilenameClueAnalysisTests(unittest.TestCase):
             },
         )
 
-    def test_ambiguous_delimiters_keep_the_complete_stem_as_title(self):
-        result = analyze_filename_clues("Artist - Album - Song (Remastered).mp3")
-
-        self.assertEqual(
-            result.values,
-            {
-                "title": "Artist - Album - Song (Remastered)",
-                "artist": "",
-                "album": "",
-                "track": "",
-                "disc": "",
-            },
+    def test_local_analysis_splits_hyphens_without_requiring_spaces(self):
+        cases = (
+            ("Artist-Song.mp3", "Artist", "Song", ""),
+            ("Artist -Song.mp3", "Artist", "Song", ""),
+            ("Artist- Song.mp3", "Artist", "Song", ""),
+            ("01-歌手-歌名.flac", "歌手", "歌名", "01"),
+            ("01-Song.flac", "", "Song", "01"),
         )
+        for filename, artist, title, track in cases:
+            with self.subTest(filename=filename):
+                result = analyze_filename_clues(filename)
+
+                self.assertEqual(result.source, FilenameClueSource.LOCAL_RULES)
+                self.assertEqual(
+                    result.values,
+                    {
+                        "artist": artist,
+                        "title": title,
+                        "track": track,
+                        "album": "",
+                        "disc": "",
+                    },
+                )
+
+    def test_spaced_delimiter_takes_priority_over_internal_hyphens(self):
+        result = analyze_filename_clues("A-ha - X-Ray.mp3")
+
+        self.assertEqual(result.values["artist"], "A-ha")
+        self.assertEqual(result.values["title"], "X-Ray")
+
+    def test_hyphens_inside_parentheses_are_not_delimiters(self):
+        for filename, artist, title in (
+            ("Artist-Song (Re-Recorded).mp3", "Artist", "Song (Re-Recorded)"),
+            ("Song（Re-Recorded）.flac", "", "Song（Re-Recorded）"),
+        ):
+            with self.subTest(filename=filename):
+                result = analyze_filename_clues(filename)
+
+                self.assertEqual(result.values["artist"], artist)
+                self.assertEqual(result.values["title"], title)
+
+    def test_ambiguous_delimiters_keep_the_complete_stem_as_title(self):
+        for filename in (
+            "Artist - Album - Song (Remastered).mp3",
+            "Artist-Album-Song (Remastered).mp3",
+            "Artist--Song.mp3",
+            "01--Song.flac",
+        ):
+            with self.subTest(filename=filename):
+                result = analyze_filename_clues(filename)
+
+                self.assertEqual(
+                    result.values,
+                    {
+                        "title": os.path.splitext(filename)[0],
+                        "artist": "",
+                        "album": "",
+                        "track": "",
+                        "disc": "",
+                    },
+                )
 
     def test_standalone_version_qualifier_keeps_complete_stem_as_title(self):
-        for filename in ("Song - Live.mp3", "Song - Remastered.flac"):
+        for filename in (
+            "Song - Live.mp3",
+            "Song - Remastered.flac",
+            "Song-Live.mp3",
+            "Song-Remastered.flac",
+            "Song-(Live).mp3",
+        ):
             with self.subTest(filename=filename):
                 result = analyze_filename_clues(filename)
 
@@ -81,7 +135,7 @@ class FilenameClueAnalysisTests(unittest.TestCase):
             )
 
         result = analyze_filename_clues(
-            r"C:\Private Library\01 - Artist - Song.mp3",
+            r"C:\Private Library\01-Artist-Song.mp3",
             api_key="test-secret",
             transport=transport,
         )
@@ -95,7 +149,8 @@ class FilenameClueAnalysisTests(unittest.TestCase):
             {"type": "json_object"},
         )
         serialized_payload = json.dumps(observed["payload"], ensure_ascii=False)
-        self.assertIn("01 - Artist - Song", serialized_payload)
+        self.assertIn("01-Artist-Song", serialized_payload)
+        self.assertIn("两侧不要求有空格", observed["payload"]["messages"][0]["content"])
         self.assertNotIn("Private Library", serialized_payload)
         self.assertNotIn(".mp3", serialized_payload)
         self.assertNotIn("test-secret", serialized_payload)

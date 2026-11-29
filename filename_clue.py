@@ -19,7 +19,7 @@ FILENAME_CLUE_FIELDS = ("title", "artist", "album", "track", "disc")
 _AUDIO_EXTENSIONS = {".mp3", ".flac"}
 _DEEPSEEK_TIMEOUT_SECONDS = 15
 _LEADING_TRACK_PATTERN = re.compile(
-    r"^\s*(?P<track>\d{1,3})\s+-\s+(?P<remainder>\S.*)$"
+    r"^\s*(?P<track>\d{1,3})\s*-(?!-)\s*(?P<remainder>\S.*)$"
 )
 _STANDALONE_VERSION_QUALIFIER_PATTERN = re.compile(
     r"^(?:"
@@ -39,7 +39,10 @@ _DEEPSEEK_SYSTEM_PROMPT = """\
 只返回一个 JSON 对象，且必须恰好包含以下五个字符串键：
 {"title":"","artist":"","album":"","track":"","disc":""}
 没有明确线索的字段返回空字符串。不得联网搜索、猜测、翻译、修正、
-补全或生成文件名中不存在的字符和事实。数字必须保持文件名中的原始写法。"""
+补全或生成文件名中不存在的字符和事实。数字必须保持文件名中的原始写法。
+半角连字符 "-" 可用在开头曲号之后，也可分隔艺人与标题，两侧不要求有空格。
+优先使用两侧有空格的分隔符；不要拆开括号内的文字，或把 Live、Remastered 等
+版本后缀单独作为标题。有多个无法区分的分隔位置时保留完整标题线索。"""
 
 
 class FilenameClueSource(str, Enum):
@@ -170,6 +173,27 @@ def _value_is_traceable(field, value, stem):
     return value in stem
 
 
+def _artist_title_separator_positions(remainder: str) -> list[int]:
+    """Prefer spaced hyphens and ignore hyphens inside parenthetical text."""
+    positions = []
+    spaced = []
+    depth = 0
+    for index, char in enumerate(remainder):
+        if char in "(（":
+            depth += 1
+        elif char in ")）" and depth:
+            depth -= 1
+        elif char == "-" and depth == 0:
+            positions.append(index)
+            if (
+                0 < index < len(remainder) - 1
+                and remainder[index - 1].isspace()
+                and remainder[index + 1].isspace()
+            ):
+                spaced.append(index)
+    return spaced or positions
+
+
 def _analyze_with_local_rules(stem: str) -> FilenameClueResult:
     """Return only clues that can be copied directly from a local filename."""
 
@@ -183,17 +207,20 @@ def _analyze_with_local_rules(stem: str) -> FilenameClueResult:
         values["track"] = track_match.group("track")
         remainder = track_match.group("remainder").strip()
 
-    parts = remainder.split(" - ")
-    if (
-        len(parts) == 2
-        and all(part.strip() for part in parts)
-        and not _STANDALONE_VERSION_QUALIFIER_PATTERN.fullmatch(parts[1].strip())
-    ):
-        values["artist"] = parts[0].strip()
-        values["title"] = parts[1].strip()
-    elif len(parts) == 1:
-        values["title"] = remainder
-    else:
-        values["title"] = stem
+    separators = _artist_title_separator_positions(remainder)
+    values["title"] = stem if separators else remainder
+    if len(separators) == 1:
+        index = separators[0]
+        artist = remainder[:index].strip()
+        title = remainder[index + 1 :].strip()
+        if (
+            artist
+            and title
+            and not _STANDALONE_VERSION_QUALIFIER_PATTERN.fullmatch(
+                title.strip(" ()（）")
+            )
+        ):
+            values["artist"] = artist
+            values["title"] = title
 
     return FilenameClueResult(values, FilenameClueSource.LOCAL_RULES)

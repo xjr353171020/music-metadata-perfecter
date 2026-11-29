@@ -169,7 +169,7 @@ class FilenameClueWindowTests(unittest.TestCase):
         self.window._save_service_factory = lambda: MetadataSaveService(MemoryTagger)
 
     def test_single_track_analysis_is_one_undoable_editor_draft(self):
-        filename = "01 - Artist - Song (Live).flac"
+        filename = "01-Artist-Song (Live).flac"
         path = os.path.join(os.getcwd(), filename)
         self._populate(
             [(filename, {})],
@@ -185,10 +185,11 @@ class FilenameClueWindowTests(unittest.TestCase):
         )
 
         self.assertTrue(self.window.btn_filename_clue.isEnabled())
-        self.window.btn_filename_clue.click()
-        self._wait_until(
-            lambda: getattr(self.window, "filename_clue_worker", None) is None
-        )
+        with patch.dict(os.environ, {"DEEPSEEK_API_KEY": ""}):
+            self.window.btn_filename_clue.click()
+            self._wait_until(
+                lambda: getattr(self.window, "filename_clue_worker", None) is None
+            )
 
         self.assertEqual(self.window.inputs["title"].currentText(), "")
         self.assertEqual(self.window.inputs["artist"].currentText(), "Artist")
