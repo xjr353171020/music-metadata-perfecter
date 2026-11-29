@@ -835,9 +835,9 @@ class MusicEditorWindow(QMainWindow):
         right_scroll_layout.setContentsMargins(0, 0, 0, 0)
         right_scroll_layout.setSpacing(14)
         
-        # 强制顶盖对齐中间封面 185px 高度
+        # 包含左侧新增的文件名线索行，保持两栏第一条元数据行对齐
         status_container = QWidget()
-        status_container.setFixedHeight(185)
+        status_container.setFixedHeight(233)
         status_layout = QVBoxLayout(status_container)
         status_layout.setContentsMargins(0, 0, 0, 0)
         

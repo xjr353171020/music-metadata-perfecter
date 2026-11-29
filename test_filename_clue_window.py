@@ -153,6 +153,16 @@ class FilenameClueWindowTests(unittest.TestCase):
             lambda: getattr(self.window, "filename_clue_worker", None) is None
         )
 
+    def test_filename_clue_row_keeps_first_result_field_aligned(self):
+        left_field = self.window.inputs["title"]
+        right_field = self.window.mb_inputs["title"]
+
+        left_top = left_field.mapTo(self.window, left_field.rect().topLeft()).y()
+        right_top = right_field.mapTo(self.window, right_field.rect().topLeft()).y()
+
+        self.assertEqual(left_top, right_top)
+        self.assertEqual(left_field.height(), right_field.height())
+
     def _use_memory_save_service(self):
         MemoryTagger.store = copy.deepcopy(self.window.album_session.all_files_data)
         MemoryTagger.fail_paths = set()
