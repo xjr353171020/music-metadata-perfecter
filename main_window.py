@@ -3866,6 +3866,7 @@ class MusicEditorWindow(QMainWindow):
         finally:
             self._save_in_progress = False
             self._set_save_controls_enabled(True)
+            self._refresh_filename_clue_action()
             self._save_context = {}
 
     def _record_saved_changes(self, result, cover_only=False):

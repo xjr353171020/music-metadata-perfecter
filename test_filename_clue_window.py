@@ -255,6 +255,31 @@ class FilenameClueWindowTests(unittest.TestCase):
         self.assertEqual(set(self.window.album_session.selected_files_data), set(paths))
         self.assertFalse(self.window.btn_filename_clue.isEnabled())
 
+    def test_enter_save_enables_filename_clue_on_next_incomplete_track(self):
+        paths, items = self._populate(
+            [
+                (
+                    "complete.mp3",
+                    {"title": "Song", "artist": "Artist", "album": "First Album"},
+                ),
+                ("Next Artist - Next Song.mp3", {"album": "Next Album"}),
+            ]
+        )
+        self._use_memory_save_service()
+        self.window.inputs["title"].setCurrentText("Updated Song")
+        self.window.file_list.setFocus()
+        self.assertFalse(self.window.btn_filename_clue.isEnabled())
+
+        with patch.object(self.window, "do_fetch") as auto_fetch:
+            QTest.keyClick(self.window.file_list, Qt.Key.Key_Return)
+            self._wait_until(lambda: auto_fetch.called)
+            auto_fetch.assert_called_once_with("auto", is_auto=True)
+
+        self.assertEqual(MemoryTagger.store[paths[0]]["title"], "Updated Song")
+        self.assertEqual(self.window.file_list.selectedItems(), [items[1]])
+        self.assertEqual(self.window.inputs["title"].currentText(), "")
+        self.assertTrue(self.window.btn_filename_clue.isEnabled())
+
     def test_action_is_disabled_when_every_blank_target_is_locked(self):
         filename = "Artist - Song.mp3"
         path = os.path.join(os.getcwd(), filename)
