@@ -109,6 +109,12 @@ class WindowInteractionTests(unittest.TestCase):
             time.sleep(0.005)
         self.fail("timed out waiting for Qt condition")
 
+    def _visible_track_paths(self):
+        return {
+            path for path, item in self.window._track_item_cache.items()
+            if not item.isHidden()
+        }
+
     def _send_key(self, event_type, key, modifiers=Qt.KeyboardModifier.NoModifier, autorepeat=False):
         event = QKeyEvent(event_type, key, modifiers, "", autorepeat)
         QApplication.sendEvent(self.window, event)
@@ -235,6 +241,35 @@ class WindowInteractionTests(unittest.TestCase):
             sum(not item.isHidden() for item in self.window._track_item_cache.values()),
             8,
         )
+
+    def test_filename_search_matches_basename_on_enter_and_after_refresh(self):
+        combo = self.window.search_combo
+        index = combo.findData("filename")
+        self.assertGreaterEqual(index, 0)
+        combo.setCurrentIndex(index)
+        self.assertEqual(combo.currentText(), "文件名")
+        self.window.search_input.setText("  TRACK-0007.MP3  ")
+        self.window.search_input.setFocus()
+        self.app.processEvents()
+
+        QTest.keyClick(self.window.search_input, Qt.Key.Key_Return)
+
+        expected = {os.path.join(os.getcwd(), "test-track-0007.mp3")}
+        self.assertEqual(self._visible_track_paths(), expected)
+        self.assertEqual(SlowTagger.writes, [])
+        self.window.refresh_list_items()
+        self.assertEqual(self._visible_track_paths(), expected)
+
+    def test_filename_search_does_not_match_metadata_or_parent_directory(self):
+        combo = self.window.search_combo
+        index = combo.findData("filename")
+        self.assertGreaterEqual(index, 0)
+        combo.setCurrentIndex(index)
+        for query in ("Track 7", os.path.join(os.getcwd(), "")):
+            with self.subTest(query=query):
+                self.window.search_input.setText(query)
+                self.window.perform_local_search()
+                self.assertEqual(self._visible_track_paths(), set())
 
     def test_search_clear_defers_full_list_restore(self):
         self.window.search_input.setText("track 7")

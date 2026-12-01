@@ -313,6 +313,7 @@ class MusicEditorWindow(QMainWindow):
         self.search_combo.addItem("标题", "title")
         self.search_combo.addItem("艺术家", "artist")
         self.search_combo.addItem("专辑", "album")
+        self.search_combo.addItem("文件名", "filename")
         self.search_combo.setStyleSheet("QComboBox { padding: 4px 26px 4px 6px; font-size: 9pt; border: 1px solid #bdc3c7; border-radius: 4px; font-weight: bold; } QComboBox::drop-down { width: 26px; border: none; border-left: 1px solid #dcdde1; } QComboBox::down-arrow { image: none; }")
         self.search_combo.setFixedHeight(28)
         self._enable_touch_scrolling(self.search_combo.view())
@@ -1052,22 +1053,14 @@ class MusicEditorWindow(QMainWindow):
 
     def perform_local_search(self):
         self._search_restore_timer.stop()
-        query = self.search_input.text().strip().lower()
-        if not query:
+        if not self.search_input.text().strip():
             self.restore_full_list()
             return
 
         if not self._local_search_active:
             self._search_selection_before_filter = self._selected_track_paths()
             self._local_search_active = True
-        search_type = self.search_combo.currentData()
-        visible_paths = set()
-        for item_data, f_path in getattr(self, "full_sortable_list", []):
-            data = self.album_session.all_files_data.get(f_path, {})
-            val = str(data.get(search_type, "")).lower()
-            if query in val:
-                visible_paths.add(f_path)
-        self._set_search_visibility(visible_paths)
+        self._set_search_visibility(self._matching_search_paths())
         self.on_file_selected()
 
     def restore_full_list(self):
@@ -1303,8 +1296,11 @@ class MusicEditorWindow(QMainWindow):
         if not query:
             return set(self.album_session.all_files_data)
         search_type = self.search_combo.currentData()
+        paths = (path for _, path in getattr(self, "full_sortable_list", []))
+        if search_type == "filename":
+            return {path for path in paths if query in os.path.basename(path).lower()}
         return {
-            path for _, path in getattr(self, "full_sortable_list", [])
+            path for path in paths
             if query in str(self.album_session.all_files_data.get(path, {}).get(search_type, "")).lower()
         }
 
