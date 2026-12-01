@@ -31,7 +31,7 @@ from metadata_save_service import MetadataRestoreService, MetadataSaveService
 from save_plan import SavePlanRequest, build_save_plan
 from ui_components import FileLoadProgressDialog, LoadingOverlay, SettingsDialog, DebugDialog
 from background_workers import (
-    CoverResizeWorker,
+    CoverResizePreviewWorker,
     FetchWorker,
     FileLoaderWorker,
     FilenameClueWorker,
@@ -78,6 +78,7 @@ class MusicEditorWindow(QMainWindow):
         self.undo_manager = UndoManager()
         self._save_in_progress = False
         self._undo_in_progress = False
+        self._cover_resize_preview = None
         self._blocked_key_releases = set()
         self._field_flash_animations = {}
         self._cover_fingerprint_cache = {}
@@ -266,7 +267,7 @@ class MusicEditorWindow(QMainWindow):
         workflow_btn_style = "padding: 10px; font-size: 10pt; font-weight: bold; border-radius: 4px; border: 1px solid #bdc3c7; background-color: #f8f9fa;"
         btn_settings = QPushButton("⚙️ 设置工作目录"); btn_settings.setStyleSheet(workflow_btn_style); btn_settings.clicked.connect(self.open_settings)
         self.btn_reload_library = QPushButton("🔄 重新读取音乐目录"); self.btn_reload_library.setStyleSheet(workflow_btn_style); self.btn_reload_library.clicked.connect(self.load_file_list)
-        self.btn_resize_covers = QPushButton("批量缩放封面")
+        self.btn_resize_covers = QPushButton("批量缩放封面…")
         self.btn_resize_covers.setStyleSheet(workflow_btn_style)
         self.btn_resize_covers.clicked.connect(self.run_cover_resize)
         self._update_cover_resize_tooltip()
@@ -1837,8 +1838,8 @@ class MusicEditorWindow(QMainWindow):
     def _update_cover_resize_tooltip(self):
         width, height = get_cover_resize_size(self.window_settings)
         self.btn_resize_covers.setToolTip(
-            f"将当前目录顶层 MP3 / FLAC 的内嵌封面改为 {width} × {height} 像素 JPEG，"
-            "等比缩放并居中补黑边。"
+            f"检查当前目录顶层 MP3 / FLAC 的内嵌封面。确认后才写入 "
+            f"{width} × {height} 像素 JPEG，等比缩放并居中补黑边。"
         )
 
     def run_cover_resize(self):
@@ -1852,46 +1853,127 @@ class MusicEditorWindow(QMainWindow):
             or self.is_filename_clue_analysis_running()
         ):
             return
-        worker = CoverResizeWorker(
+        worker = CoverResizePreviewWorker(
             self.music_dir, get_cover_resize_size(self.window_settings),
             service=self._save_service_factory(), parent=self,
         )
         self._start_save_worker(
+            worker, self._finish_cover_resize_preview, self._handle_cover_resize_failure,
+            "正在检查封面（只读）", "正在读取目录，不会修改文件…", 0,
+        )
+
+    def _finish_cover_resize_preview(self, preview):
+        self._close_operation_progress_dialog()
+        if preview.plan.items and self.undo_manager.can_retain_saved_transaction(preview.undo_bytes):
+            self._show_cover_resize_confirmation(preview)
+            return
+
+        try:
+            if preview.plan.items:
+                QMessageBox.warning(
+                    self, "无法撤销此批次",
+                    f"本批次有 {len(preview.plan.items)} 首待处理，撤销记录无法保留在当前历史容量内。"
+                    "没有写入任何文件，请改用文件更少的目录分批处理。",
+                )
+            else:
+                self._show_cover_resize_result(preview)
+        finally:
+            self._end_cover_resize()
+
+    def _show_cover_resize_confirmation(self, preview):
+        width, height = preview.target_size
+        items = preview.plan.items
+        dialog = QMessageBox(self)
+        dialog.setWindowModality(Qt.WindowModality.WindowModal)
+        dialog.setIcon(QMessageBox.Icon.Warning)
+        dialog.setWindowTitle("确认批量缩放封面")
+        dialog.setTextFormat(Qt.TextFormat.PlainText)
+        dialog.setText(f"将覆盖 {len(items)} 首音频文件的内嵌主封面。")
+        dialog.setInformativeText(
+            f"目录：{os.path.abspath(preview.directory)}\n"
+            f"目标：{width} × {height} 像素 JPEG\n"
+            "范围为当前目录顶层的 MP3 / FLAC，不限于所选曲目。\n"
+            f"跳过：已有合格封面 {preview.compatible_count} 首、无封面 {preview.no_cover_count} 首、"
+            f"检查失败 {len(preview.errors)} 首。\n\n"
+            "只写入封面，不会保存编辑区的未保存改动。"
+            "成功写入后可用 Ctrl+Z 撤销。撤销记录受历史容量限制，重新读取目录或退出后会清空。"
+        )
+        details = [os.path.basename(item.path) for item in items[:50]]
+        if len(items) > len(details):
+            details.append(f"另有 {len(items) - len(details)} 首待写入。")
+        dialog.setDetailedText("\n".join(details))
+        checkbox = QCheckBox("我确认覆盖上述文件的原封面")
+        dialog.setCheckBox(checkbox)
+        cancel = dialog.addButton(QMessageBox.StandardButton.Cancel)
+        cancel.setText("取消")
+        write = dialog.addButton("写入封面", QMessageBox.ButtonRole.DestructiveRole)
+        write.setEnabled(False)
+        write.setAutoDefault(False)
+        checkbox.toggled.connect(write.setEnabled)
+        dialog.setDefaultButton(cancel)
+        dialog.setEscapeButton(cancel)
+        dialog.finished.connect(lambda _: self._finish_cover_resize_confirmation(
+            preview, dialog.clickedButton() is write and checkbox.isChecked()
+        ))
+        dialog.finished.connect(dialog.deleteLater)
+        dialog.show()
+        self._center_dialog_on_window(dialog)
+
+    def _finish_cover_resize_confirmation(self, preview, confirmed):
+        if not confirmed:
+            self._end_cover_resize()
+            return
+        if preview.directory != self.music_dir:
+            try:
+                QMessageBox.warning(self, "曲库目录已更改", "没有写入文件，请重新检查封面。")
+            finally:
+                self._end_cover_resize()
+            return
+
+        worker = SaveWorker(preview.plan, service=self._save_service_factory(), parent=self)
+        self._cover_resize_preview = preview
+        self._start_save_worker(
             worker, self._finish_cover_resize, self._handle_cover_resize_failure,
-            "正在批量缩放封面", "正在读取目录…", 0,
+            "正在写入封面", "正在核对检查结果…", len(preview.plan.items),
         )
 
     def _handle_cover_resize_failure(self, error):
         self._finish_cover_resize(None, error)
 
-    def _finish_cover_resize(self, result, worker_error=""):
+    def _finish_cover_resize(self, saved, worker_error=""):
         try:
             self._close_operation_progress_dialog()
-            if result is None:
+            if saved is None:
                 QMessageBox.warning(self, "批量缩放封面失败", worker_error)
                 return
-            saved = result.saved
-            self._refresh_resized_covers(saved.saved_metadata)
             self._record_saved_changes(saved, cover_only=True)
+            self._refresh_resized_covers(saved.saved_metadata)
             self._editor_baseline = self._capture_editor_state()
-            summary = (
-                f"已处理 {len(saved.success_files)} 首，"
-                f"已有合格封面 {result.compatible_count} 首，"
-                f"无内嵌封面 {result.no_cover_count} 首，失败 {len(saved.failed_files)} 首。"
-            )
-            if saved.failed_files:
-                details = [
-                    f"{os.path.basename(path)} — {saved.errors[path]}"
-                    for path in saved.failed_files[:10]
-                ]
-                if len(saved.failed_files) > len(details):
-                    details.append(f"另有 {len(saved.failed_files) - len(details)} 首失败。")
-                QMessageBox.warning(self, "批量缩放封面结果", "\n".join([summary, "", *details]))
-            else:
-                QMessageBox.information(self, "批量缩放封面结果", summary)
+            self._show_cover_resize_result(self._cover_resize_preview, saved)
         finally:
-            self._save_in_progress = False
-            self._set_save_controls_enabled(True)
+            self._end_cover_resize()
+
+    def _show_cover_resize_result(self, preview, saved=None):
+        success_count = len(saved.success_files) if saved else 0
+        errors = {**preview.errors, **(saved.errors if saved else {})}
+        summary = (
+            f"已写入 {success_count} 首，已有合格封面 {preview.compatible_count} 首，"
+            f"无内嵌封面 {preview.no_cover_count} 首，失败 {len(errors)} 首。"
+        )
+        if success_count:
+            summary += "\n\n在当前会话中按 Ctrl+Z 撤销本次封面写入，按 Ctrl+Y 重做。"
+        if errors:
+            details = [f"{os.path.basename(path)} — {errors[path]}" for path in list(errors)[:10]]
+            if len(errors) > len(details):
+                details.append(f"另有 {len(errors) - len(details)} 首失败。")
+            QMessageBox.warning(self, "批量缩放封面结果", "\n".join([summary, "", *details]))
+        else:
+            QMessageBox.information(self, "批量缩放封面结果", summary)
+
+    def _end_cover_resize(self):
+        self._cover_resize_preview = None
+        self._save_in_progress = False
+        self._set_save_controls_enabled(True)
 
     def run_convert(self):
         self.setCursor(Qt.CursorShape.WaitCursor)
@@ -3606,7 +3688,9 @@ class MusicEditorWindow(QMainWindow):
 
     def closeEvent(self, event):
         if (
-            (getattr(self, "save_worker", None) and self.save_worker.isRunning())
+            self._save_in_progress
+            or self._undo_in_progress
+            or (getattr(self, "save_worker", None) and self.save_worker.isRunning())
             or (getattr(self, "restore_worker", None) and self.restore_worker.isRunning())
         ):
             event.ignore()

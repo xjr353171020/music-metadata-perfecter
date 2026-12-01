@@ -45,7 +45,7 @@ The current automated suite is standard-library `unittest`. At the `2026.07.17.1
 
 `metadata_save_service.py` owns execution/snapshot/read-back results; `audio_tagger.py` owns format details. Preserve this split. Safe service changes are format-agnostic result/order behavior; safe tagger changes are verified MP3/FLAC mappings.
 
-Directory cover resizing uses `CoverResizeWorker` and independent items in the regular `SavePlan`. The service checks that the input cover still matches the scan. `AudioTagger` updates the primary picture in place and preserves other artwork and the MP3 ID3v2.3/2.4 version. The `cover_only` flag follows each `SavedFileChange` through undo and redo, so these operations restore artwork without reapplying the text fields. `test_cover_resize.py` exercises real tags and verifies the output dimensions and padding.
+Directory cover resizing uses `CoverResizePreviewWorker` for a read-only preparation pass, then `SaveWorker` only after a modal confirmation with an explicit checkbox. The preview carries an exact independent cover-only `SavePlan`, managed pre-save snapshots, and an undo-memory estimate; the UI refuses a batch that cannot fit the current undo byte limit. Execution checks the prepared managed fingerprint before replacing each cover. `AudioTagger` updates the primary picture in place and preserves other artwork and the MP3 ID3v2.3/2.4 version. The `cover_only` flag follows each `SavedFileChange` through undo and redo, so these operations restore artwork without reapplying the text fields. `test_cover_resize.py` and `test_main_window_interactions.py` exercise the read-only preview, confirmation guard, real tags, and undo/redo.
 
 ### Undo data boundary
 

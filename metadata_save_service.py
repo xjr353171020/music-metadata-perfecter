@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from hashlib import sha256
 from typing import Any, Callable, Mapping
 
@@ -10,7 +10,12 @@ from audio_tagger import AudioTagger
 from cover_resize import resize_cover_to_jpeg
 from file_workflow import list_audio_files
 from save_plan import SaveItem, SavePlan
-from undo_manager import ManagedMetadataSnapshot, SavedFileChange
+from undo_manager import (
+    ManagedMetadataSnapshot,
+    SavedFileChange,
+    SavedMetadataTransaction,
+    UndoManager,
+)
 
 
 @dataclass
@@ -26,9 +31,24 @@ class SaveResult:
 
 @dataclass
 class CoverResizeResult:
+    """Compatibility result for non-UI callers that execute a prepared batch."""
+
     saved: SaveResult
     no_cover_count: int
     compatible_count: int
+
+
+@dataclass(frozen=True)
+class CoverResizePreview:
+    """The check results and the exact plan eligible for confirmation."""
+
+    directory: str
+    target_size: tuple[int, int]
+    plan: SavePlan
+    errors: Mapping[str, str]
+    no_cover_count: int
+    compatible_count: int
+    undo_bytes: int
 
 
 @dataclass
@@ -51,21 +71,24 @@ class MetadataSaveService:
         reader = getattr(tagger, "read_managed_tags", tagger.read_tags)
         return reader()
 
-    def execute_cover_resize(
+    def prepare_cover_resize(
         self,
         directory: str,
         target_size: tuple[int, int],
         progress_callback: Callable[[int, int, str, str], None] | None = None,
-    ) -> CoverResizeResult:
+    ) -> CoverResizePreview:
+        """Read and prepare a fixed batch, without writing to the audio files."""
         paths = list_audio_files(directory)
         items = []
+        changes = []
         errors = {}
         no_cover_count = compatible_count = 0
         for current, path in enumerate(paths, start=1):
             if progress_callback:
                 progress_callback(current, len(paths), path, "cover_scan")
             try:
-                cover, mime = self._tagger_factory(path).read_cover()
+                tagger = self._tagger_factory(path)
+                cover, mime = tagger.read_cover()
                 if cover is None:
                     no_cover_count += 1
                     continue
@@ -73,21 +96,50 @@ class MetadataSaveService:
                 if jpeg == cover and mime.lower() == "image/jpeg":
                     compatible_count += 1
                     continue
-                items.append(SaveItem(
+                before = ManagedMetadataSnapshot.from_metadata(self._read_managed(tagger))
+                if before.cover_data != cover:
+                    raise ValueError("内嵌封面在检查期间已被修改")
+                item = SaveItem(
                     path=path, metadata={}, cover_data=jpeg, write_cover=True,
-                    kind="cover_resize", expected_cover_hash=sha256(cover).hexdigest(),
+                    kind="cover_resize",
+                    expected_cover_hash=sha256(cover).hexdigest(),
+                    expected_metadata_fingerprint=before.fingerprint(),
+                )
+                changes.append(SavedFileChange(
+                    path, before, replace(before, cover_data=jpeg), cover_only=True,
                 ))
+                items.append(item)
             except Exception as exc:
                 errors[path] = str(exc)
+
+        undo_bytes = (
+            UndoManager.estimate_saved_transaction_bytes(SavedMetadataTransaction.create(changes))
+            if changes else 0
+        )
+        return CoverResizePreview(
+            directory, target_size, SavePlan(tuple(items)), errors,
+            no_cover_count, compatible_count, undo_bytes,
+        )
+
+    def execute_cover_resize(
+        self,
+        directory: str,
+        target_size: tuple[int, int],
+        progress_callback: Callable[[int, int, str, str], None] | None = None,
+    ) -> CoverResizeResult:
+        """Execute the legacy low-level path; the UI always confirms first."""
+        preview = self.prepare_cover_resize(directory, target_size, progress_callback)
 
         def report_write(current, total, item):
             if progress_callback:
                 progress_callback(current, total, item.path, item.kind)
 
-        saved = self.execute(SavePlan(tuple(items)), progress_callback=report_write)
-        saved.failed_files.extend(errors)
-        saved.errors.update(errors)
-        return CoverResizeResult(saved, no_cover_count, compatible_count)
+        saved = self.execute(preview.plan, progress_callback=report_write)
+        saved.failed_files.extend(preview.errors)
+        saved.errors.update(preview.errors)
+        return CoverResizeResult(
+            saved, preview.no_cover_count, preview.compatible_count,
+        )
 
     def execute(
         self,
@@ -135,10 +187,17 @@ class MetadataSaveService:
             try:
                 tagger = taggers[item.path]
                 if item.kind == "cover_resize":
-                    before_cover = result.before_metadata[item.path].get("cover_data")
-                    if before_cover is None or sha256(before_cover).hexdigest() != item.expected_cover_hash:
-                        raise ValueError("内嵌封面已被修改")
-                    tagger.replace_cover_data(item.cover_data, before_cover)
+                    before = ManagedMetadataSnapshot.from_metadata(result.before_metadata[item.path])
+                    if (
+                        item.expected_metadata_fingerprint is not None
+                        and before.fingerprint() != item.expected_metadata_fingerprint
+                    ) or (
+                        item.expected_metadata_fingerprint is None
+                        and item.expected_cover_hash is not None
+                        and sha256(before.cover_data or b"").hexdigest() != item.expected_cover_hash
+                    ):
+                        raise ValueError("内嵌封面或受管标签在检查后已被修改")
+                    tagger.replace_cover_data(item.cover_data, before.cover_data)
                 else:
                     tagger.update_tags(payload)
                 saved = self._read_managed(tagger)

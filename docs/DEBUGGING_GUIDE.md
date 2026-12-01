@@ -280,7 +280,7 @@ Important current behavior:
 - progress is emitted before dependency evaluation;
 - save/restore workers are not cancellable.
 
-For directory cover resizing, check the configured width and height, original embedded image format and orientation, and the preparation and write counts. Compare the decoded JPEG dimensions with the target, then inspect the picture MIME and MP3 ID3 version after read-back. A changed cover between scan and write appears as a per-file failure. `test_cover_resize.py` covers the image transformation and the real tag round trip with `ffmpeg` fixtures.
+For directory cover resizing, first check the configured width and height, original embedded image format and orientation, and the read-only preparation counts. Confirm that no tagger write occurs before the modal checkbox confirmation. Compare the decoded JPEG dimensions with the target, then inspect the picture MIME and MP3 ID3 version after read-back. A changed managed fingerprint between preparation and write appears as a per-file failure. If the estimated saved transaction exceeds the undo byte limit, the UI must refuse the batch before writing. `test_cover_resize.py` covers preparation, image transformation, fingerprint protection, undo sizing, and the real tag round trip with `ffmpeg` fixtures; `test_main_window_interactions.py` covers confirmation and Ctrl+Z/Ctrl+Y.
 
 Use the existing targeted suite:
 

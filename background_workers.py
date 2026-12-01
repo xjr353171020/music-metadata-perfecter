@@ -247,8 +247,8 @@ class SaveWorker(QThread):
         self.finished_sig.emit(result)
 
 
-class CoverResizeWorker(QThread):
-    """Prepare and save a directory's embedded covers off the UI thread."""
+class CoverResizePreviewWorker(QThread):
+    """Prepare a directory's cover resize plan without writing any files."""
 
     progress_sig = pyqtSignal(int, int, str, str)
     finished_sig = pyqtSignal(object)
@@ -262,7 +262,7 @@ class CoverResizeWorker(QThread):
 
     def run(self):
         try:
-            result = self.service.execute_cover_resize(
+            result = self.service.prepare_cover_resize(
                 self.directory,
                 self.size,
                 progress_callback=lambda current, total, path, stage: self.progress_sig.emit(
@@ -273,6 +273,11 @@ class CoverResizeWorker(QThread):
             self.failed_sig.emit(str(exc))
             return
         self.finished_sig.emit(result)
+
+
+# Keep the old import name available for non-UI callers.  This worker now only
+# prepares a plan; the window performs confirmation before starting SaveWorker.
+CoverResizeWorker = CoverResizePreviewWorker
 
 
 class RestoreWorker(QThread):

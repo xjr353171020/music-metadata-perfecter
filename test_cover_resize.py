@@ -12,7 +12,7 @@ from PIL import Image
 from audio_tagger import AudioTagger
 from cover_resize import resize_cover_to_jpeg
 from metadata_save_service import MetadataRestoreService, MetadataSaveService
-from undo_manager import ManagedMetadataSnapshot, SavedFileChange, SavedMetadataTransaction
+from undo_manager import ManagedMetadataSnapshot, SavedFileChange, SavedMetadataTransaction, UndoManager
 
 
 def encode(image, format="PNG", **kwargs):
@@ -126,8 +126,16 @@ class RealCoverResizeTests(unittest.TestCase):
         flac.save()
 
         size = (230, 250)
-        result = MetadataSaveService().execute_cover_resize(str(self.directory), size)
-        self.assertEqual(set(result.saved.success_files), {*versions, flac_path}, result.saved.errors)
+        paths = {*versions, flac_path}
+        original_files = {path: Path(path).read_bytes() for path in paths}
+        service = MetadataSaveService()
+        preview = service.prepare_cover_resize(str(self.directory), size)
+        self.assertEqual({item.path for item in preview.plan.items}, paths, preview.errors)
+        for path, original in original_files.items():
+            self.assertEqual(Path(path).read_bytes(), original)
+
+        result = service.execute(preview.plan)
+        self.assertEqual(set(result.success_files), paths, result.errors)
         jpeg = resize_cover_to_jpeg(self.front, size)
         for path, version in versions.items():
             self._assert_mp3_pictures(path, version, jpeg, "image/jpeg")
@@ -141,12 +149,16 @@ class RealCoverResizeTests(unittest.TestCase):
         transaction = SavedMetadataTransaction.create(
             SavedFileChange(
                 path,
-                ManagedMetadataSnapshot.from_metadata(result.saved.before_metadata[path]),
-                ManagedMetadataSnapshot.from_metadata(result.saved.saved_metadata[path]),
+                ManagedMetadataSnapshot.from_metadata(result.before_metadata[path]),
+                ManagedMetadataSnapshot.from_metadata(result.saved_metadata[path]),
                 cover_only=True,
             )
-            for path in result.saved.success_files
+            for path in result.success_files
         )
+        manager = UndoManager(max_bytes=preview.undo_bytes)
+        manager.push(transaction)
+        self.assertIs(manager.peek(), transaction)
+        self.assertEqual(manager.memory_bytes, preview.undo_bytes)
         restore = MetadataRestoreService().execute(transaction.changes)
         self.assertEqual(set(restore.success_files), {*versions, flac_path}, restore.errors)
         for path, version in versions.items():
@@ -174,31 +186,56 @@ class RealCoverResizeTests(unittest.TestCase):
         AudioTagger(str(fixable)).update_tags({"cover_data": self.front})
         AudioTagger(str(corrupt)).update_tags({"cover_data": b"invalid image"})
         shutil.copyfile(fixable, nested_path)
-        original = {path: path.read_bytes() for path in (plain, compatible, corrupt, nested_path)}
+        original = {
+            path: path.read_bytes() for path in (plain, compatible, fixable, corrupt, nested_path)
+        }
 
-        result = MetadataSaveService().execute_cover_resize(str(self.directory), size)
+        service = MetadataSaveService()
+        preview = service.prepare_cover_resize(str(self.directory), size)
 
-        self.assertEqual(result.saved.success_files, [str(fixable)], result.saved.errors)
-        self.assertEqual(result.saved.failed_files, [str(corrupt)])
-        self.assertEqual((result.no_cover_count, result.compatible_count), (1, 1))
-        self.assertEqual(AudioTagger(str(fixable)).read_cover(), (jpeg, "image/jpeg"))
+        self.assertEqual(list(preview.errors), [str(corrupt)])
+        self.assertEqual((preview.no_cover_count, preview.compatible_count), (1, 1))
         for path, data in original.items():
             self.assertEqual(path.read_bytes(), data)
+
+        added_later = Path(self._audio("added-after-preview.mp3"))
+        shutil.copyfile(fixable, added_later)
+        original[added_later] = added_later.read_bytes()
+        result = service.execute(preview.plan)
+
+        self.assertEqual(result.success_files, [str(fixable)], result.errors)
+        self.assertEqual(result.failed_files, [])
+        self.assertEqual(AudioTagger(str(fixable)).read_cover(), (jpeg, "image/jpeg"))
+        for path, data in original.items():
+            if path != fixable:
+                self.assertEqual(path.read_bytes(), data)
 
     def test_cover_changed_between_scan_and_save_is_preserved(self):
         path = self._audio("changed.mp3")
         AudioTagger(path).update_tags({"cover_data": self.front})
-        replacement = self.other
+        service = MetadataSaveService()
+        preview = service.prepare_cover_resize(str(self.directory), (230, 250))
+        AudioTagger(path).update_tags({"cover_data": self.other})
+        external_version = Path(path).read_bytes()
 
-        class ChangedCoverTagger(AudioTagger):
-            def read_cover(self):
-                original = super().read_cover()
-                self.update_tags({"cover_data": replacement})
-                return original
+        result = service.execute(preview.plan)
 
-        result = MetadataSaveService(ChangedCoverTagger).execute_cover_resize(
-            str(self.directory), (230, 250)
-        )
-        self.assertEqual(result.saved.success_files, [])
-        self.assertEqual(result.saved.failed_files, [path])
-        self.assertEqual(AudioTagger(path).read_cover(), (replacement, "image/png"))
+        self.assertEqual(result.success_files, [])
+        self.assertEqual(result.failed_files, [path])
+        self.assertEqual(Path(path).read_bytes(), external_version)
+
+    def test_text_tags_changed_after_preview_prevent_write_for_that_file_only(self):
+        changed = self._audio("changed.mp3")
+        unchanged = self._audio("unchanged.flac")
+        for path in (changed, unchanged):
+            AudioTagger(path).update_tags({"title": "Original", "cover_data": self.front})
+        service = MetadataSaveService()
+        preview = service.prepare_cover_resize(str(self.directory), (230, 250))
+        AudioTagger(changed).update_tags({"title": "External edit"})
+        external_version = Path(changed).read_bytes()
+
+        result = service.execute(preview.plan)
+
+        self.assertEqual(result.success_files, [unchanged], result.errors)
+        self.assertEqual(result.failed_files, [changed])
+        self.assertEqual(Path(changed).read_bytes(), external_version)

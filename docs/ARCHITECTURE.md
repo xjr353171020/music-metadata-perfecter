@@ -333,7 +333,7 @@ Responsibility placement:
 - progress/dialog/errors/in-memory refresh: `MusicEditorWindow` through `SaveWorker` signals;
 - later user-requested restore: `MetadataRestoreService` and undo transaction, not save execution.
 
-There is no preview/dry-run UI. `SavePlan` is inspectable plain data in tests/debugging, but building it does not itself provide a user-facing preview.
+The directory cover workflow has a user-visible read-only preparation phase. `MetadataSaveService.prepare_cover_resize()` reads the current primary covers, builds the exact cover-only `SavePlan`, records pre-save snapshots for undo sizing, and returns a `CoverResizePreview` without writing files. `MusicEditorWindow` shows the target directory, target dimensions, pending file list, skip/error counts, and a confirmation checkbox whose destructive button starts disabled. Only after confirmation does `SaveWorker` execute the prepared plan. A batch is rejected before writing when its saved undo transaction cannot fit the current history byte limit.
 
 ## 11. Undo and restore architecture
 
@@ -410,7 +410,7 @@ Selection cover states are:
 
 Cover changes are editor-undoable, and saved cover state participates in filesystem restore fingerprints. There is no durable cover cache; only exact Apple artwork identity retained in `api_cache` can avoid a fuzzy lookup.
 
-The directory cover button runs `CoverResizeWorker` with the window's directory and configured width and height. The save service scans the top-level files for their persisted primary pictures, encodes centered, aspect-ratio-preserving JPEGs with black padding, then executes a `SavePlan` of independent cover-only items. A cover-byte fingerprint guards the gap between scanning and writing. The tagger prefers front artwork and uses description to break ties. It replaces the selected picture in place and saves MP3 files in their existing ID3v2.3 or ID3v2.4 version. Successful read-back updates the loaded and selected metadata and supports cover-only undo/redo in the existing history. The window refreshes the list and cover preview around the current editor draft.
+The directory cover button runs `CoverResizePreviewWorker` with the window's directory and configured width and height. The service scans the top-level files for their persisted primary pictures, encodes centered, aspect-ratio-preserving JPEGs with black padding, and returns an exact `SavePlan` of independent cover-only items without writing. The confirmation dialog is modal, defaults to Cancel, keeps the destructive write button disabled until an explicit checkbox is selected, and lists the scope because the operation applies to the whole directory rather than only the selected tracks. Each item carries the prepared managed-metadata fingerprint; execution refuses a file whose managed metadata changed after preparation. The tagger prefers front artwork and uses description to break ties. It replaces the selected picture in place and saves MP3 files in their existing ID3v2.3 or ID3v2.4 version. Successful read-back updates the loaded and selected metadata and supports cover-only undo/redo in the existing history. The window refreshes the list and cover preview around the current editor draft.
 
 ## 14. Local file workflow
 

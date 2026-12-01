@@ -21,6 +21,7 @@ class SaveItem:
     kind: str = "primary"
     depends_on: str | None = None
     expected_cover_hash: str | None = None
+    expected_metadata_fingerprint: str | None = None
 
 
 @dataclass(frozen=True)

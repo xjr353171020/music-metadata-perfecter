@@ -3,6 +3,7 @@ import os
 import threading
 import time
 import unittest
+from io import BytesIO
 from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -11,10 +12,10 @@ from PyQt6.QtCore import QAbstractAnimation, QEvent, QThread, Qt, pyqtSignal
 from PyQt6.QtGui import QKeyEvent
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox
+from PIL import Image
 
 from main_window import MusicEditorWindow
-from metadata_save_service import CoverResizeResult, MetadataSaveService, SaveResult
-from save_plan import SaveItem, SavePlan
+from metadata_save_service import MetadataRestoreService, MetadataSaveService
 from ui_components import SettingsDialog
 from undo_manager import SavedMetadataTransaction
 
@@ -75,6 +76,7 @@ class WindowInteractionTests(unittest.TestCase):
     def tearDown(self):
         self._wait_until(lambda: not self.window._save_in_progress)
         self._wait_until(lambda: getattr(self.window, "save_worker", None) is None)
+        self._wait_until(lambda: getattr(self.window, "restore_worker", None) is None)
         self.window.close()
         self.window.deleteLater()
         self.app.processEvents()
@@ -364,35 +366,147 @@ class WindowInteractionTests(unittest.TestCase):
         self.assertIn("230 × 250", self.window.btn_resize_covers.toolTip())
         reload.assert_not_called()
 
-    def test_cover_resize_button_refreshes_cover_and_keeps_editor_draft(self):
+    def _cover_resize_fixture(self):
         path = self.window._loaded_selection_paths[0]
-        self.window.inputs["title"].setEditText("Unsaved title")
-        before = self.window.album_session.all_files_data[path]
-        after = dict(before, cover_data=b"resized cover")
-        item = SaveItem(path, {}, after["cover_data"], write_cover=True, kind="cover_resize")
-        saved = SaveResult(
-            success_files=[path], before_metadata={path: before}, saved_metadata={path: after},
-            successful_items=[item],
-        )
-        service = Mock(spec=MetadataSaveService)
-        service.execute_cover_resize.return_value = CoverResizeResult(saved, 0, 0)
-        self.window._save_service_factory = lambda: service
-        self.window.window_settings.update(COVER_RESIZE_WIDTH=250, COVER_RESIZE_HEIGHT=230)
+        image_buffer = BytesIO()
+        Image.new("RGB", (300, 300), "blue").save(image_buffer, "PNG")
+        original = image_buffer.getvalue()
+        disk = dict(self.window.album_session.all_files_data[path], cover_data=original)
+        tagger = Mock()
+        tagger.read_cover.side_effect = lambda: (disk["cover_data"], "image/png")
+        tagger.read_managed_tags.side_effect = disk.copy
 
-        with patch.object(QMessageBox, "information") as information:
+        def replace_cover(cover, expected):
+            if disk["cover_data"] != expected:
+                raise ValueError("cover changed")
+            disk["cover_data"] = cover
+
+        tagger.replace_cover_data.side_effect = replace_cover
+        self.window._save_service_factory = lambda: MetadataSaveService(lambda _: tagger)
+        self.window._restore_service_factory = lambda: MetadataRestoreService(lambda _: tagger)
+        self.window.window_settings.update(COVER_RESIZE_WIDTH=250, COVER_RESIZE_HEIGHT=230)
+        return path, tagger, disk
+
+    def _wait_for_cover_confirmation(self):
+        title = "确认批量缩放封面"
+
+        def active_confirmation():
+            dialog = QApplication.activeModalWidget()
+            return isinstance(dialog, QMessageBox) and dialog.windowTitle() == title
+
+        self._wait_until(active_confirmation)
+        dialog = QApplication.activeModalWidget()
+        write = next(button for button in dialog.buttons() if button.text() == "写入封面")
+        return dialog, write
+
+    def test_cover_resize_entry_does_not_write_without_confirmation(self):
+        path, tagger, disk = self._cover_resize_fixture()
+        history_before = self.window.undo_manager.peek()
+        original = disk.copy()
+
+        for key in (Qt.Key.Key_Return, Qt.Key.Key_Escape, None):
+            with self.subTest(key=key):
+                with patch("metadata_save_service.list_audio_files", return_value=[path]), patch.object(
+                    QMessageBox, "warning"
+                ), patch.object(QMessageBox, "information"):
+                    self.window.btn_resize_covers.click()
+                    dialog, write = self._wait_for_cover_confirmation()
+                    try:
+                        cancel = dialog.button(QMessageBox.StandardButton.Cancel)
+                        self.assertIs(dialog.defaultButton(), cancel)
+                        self.assertIs(dialog.escapeButton(), cancel)
+                        self.assertFalse(dialog.checkBox().isChecked())
+                        self.assertFalse(write.isEnabled())
+                        self.assertFalse(write.autoDefault())
+                        write.click()
+                        self.assertTrue(dialog.isVisible())
+                        if key is None:
+                            dialog.close()
+                        else:
+                            # Enter is still Cancel even after arming the write button.
+                            if key == Qt.Key.Key_Return:
+                                dialog.checkBox().setChecked(True)
+                                write.setFocus()
+                            QTest.keyClick(dialog.focusWidget() or dialog, key)
+                        self.assertFalse(dialog.isVisible())
+                    finally:
+                        if dialog.isVisible():
+                            dialog.reject()
+                    self._wait_until(lambda: not self.window._save_in_progress)
+
+                self.assertEqual(tagger.replace_cover_data.call_count, 0)
+                self.assertEqual(disk, original)
+                self.assertIs(self.window.undo_manager.peek(), history_before)
+                self.assertTrue(self.window.btn_resize_covers.isEnabled())
+
+    def test_confirmed_cover_resize_supports_ctrl_z_and_ctrl_y_without_saving_the_draft(self):
+        path, tagger, disk = self._cover_resize_fixture()
+        original = disk.copy()
+        self.window.inputs["title"].setEditText("Unsaved title")
+
+        with patch("metadata_save_service.list_audio_files", return_value=[path]), patch.object(
+            QMessageBox, "information"
+        ) as information, patch.object(QMessageBox, "warning") as warning:
             self.window.btn_resize_covers.click()
+            dialog, write = self._wait_for_cover_confirmation()
+            try:
+                tagger.replace_cover_data.assert_not_called()
+                self.assertIn(self.window.music_dir, dialog.informativeText())
+                self.assertIn("250 × 230", dialog.informativeText())
+                self.assertIn("不限于所选曲目", dialog.informativeText())
+                self.assertIn(os.path.basename(path), dialog.detailedText())
+                QTest.mouseClick(dialog.checkBox(), Qt.MouseButton.LeftButton)
+                self.assertTrue(write.isEnabled())
+                QTest.mouseClick(write, Qt.MouseButton.LeftButton)
+            finally:
+                if dialog.isVisible():
+                    dialog.reject()
             self._wait_until(lambda: not self.window._save_in_progress)
 
-        self.assertEqual(service.execute_cover_resize.call_args.args, (self.window.music_dir, (250, 230)))
+        warning.assert_not_called()
+        tagger.replace_cover_data.assert_called_once()
+        self.assertIn("已写入 1 首", information.call_args.args[2])
+        self.assertIn("Ctrl+Z", information.call_args.args[2])
+        resized_cover = disk["cover_data"]
+        self.assertNotEqual(resized_cover, original["cover_data"])
+        with Image.open(BytesIO(resized_cover)) as jpeg:
+            self.assertEqual((jpeg.format, jpeg.size), ("JPEG", (250, 230)))
+        self.assertEqual(disk["title"], original["title"])
         self.assertEqual(self.window._loaded_selection_paths, (path,))
         self.assertEqual(self.window.inputs["title"].currentText(), "Unsaved title")
         self.assertTrue(self.window._has_unsaved_metadata_changes())
-        self.assertEqual(self.window.current_cover_data, after["cover_data"])
+        self.assertEqual(self.window.current_cover_data, resized_cover)
         self.assertFalse(self.window.cover_modified_in_batch)
-        self.assertIn("已处理 1 首", information.call_args.args[2])
         transaction = self.window.undo_manager.peek()
         self.assertIsInstance(transaction, SavedMetadataTransaction)
         self.assertTrue(transaction.changes[path].cover_only)
+
+        for key, expected in ((Qt.Key.Key_Z, original["cover_data"]), (Qt.Key.Key_Y, resized_cover)):
+            with self.subTest(key=key), patch.object(QMessageBox, "warning") as warning:
+                QTest.keyClick(self.window.inputs["title"].lineEdit(), key, Qt.KeyboardModifier.ControlModifier)
+                self._wait_until(lambda: not self.window._undo_in_progress)
+
+                warning.assert_not_called()
+                self.assertEqual(disk["cover_data"], expected)
+                self.assertEqual(self.window.current_cover_data, expected)
+                self.assertEqual(self.window.inputs["title"].currentText(), "Unsaved title")
+                self.assertEqual(disk["title"], original["title"])
+
+    def test_cover_resize_refuses_a_batch_that_cannot_be_retained_for_undo(self):
+        path, tagger, disk = self._cover_resize_fixture()
+        self.window.undo_manager.max_bytes = 1
+        original = disk.copy()
+        with patch("metadata_save_service.list_audio_files", return_value=[path]), patch.object(
+            self.window, "_show_cover_resize_confirmation"
+        ) as confirm, patch.object(QMessageBox, "warning") as warning:
+            self.window.btn_resize_covers.click()
+            self._wait_until(lambda: not self.window._save_in_progress)
+
+        confirm.assert_not_called()
+        tagger.replace_cover_data.assert_not_called()
+        self.assertEqual(disk, original)
+        self.assertIn("没有写入任何文件", warning.call_args.args[2])
+        self.assertFalse(self.window.undo_manager.can_undo)
 
     def test_successful_save_flashes_only_written_fields(self):
         for key, checkbox in self.window.checkboxes.items():

@@ -341,6 +341,21 @@ class UndoManager:
         self._merge_block = 0
         self._enforce_limits()
 
+    @classmethod
+    def estimate_saved_transaction_bytes(cls, transaction: SavedMetadataTransaction) -> int:
+        """Estimate a new transaction with the same cover deduplication as history."""
+        probe = cls()
+        interned = probe._intern_command_covers(replace(transaction))
+        return _estimate_size(interned, set())
+
+    def can_retain_saved_transaction(self, estimated_bytes: int) -> bool:
+        """Check whether it fits on its own after older commands are evicted."""
+        return (
+            not self.recording_suspended
+            and self.max_commands > 0
+            and estimated_bytes <= self.max_bytes
+        )
+
     def discard_editor_commands_for_paths(self, paths: Iterable[str]) -> None:
         path_set = set(paths)
         if not path_set:
