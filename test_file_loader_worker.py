@@ -70,7 +70,7 @@ class FileLoaderWorkerTests(unittest.TestCase):
         worker.finished_sig.connect(lambda *args: finished.append(args))
 
         with (
-            patch("background_workers.glob.glob", side_effect=[paths, []]),
+            patch("background_workers.glob.glob", side_effect=[paths, [], []]),
             patch("background_workers.AudioTagger", ConcurrentTagger),
         ):
             worker.run()
@@ -99,13 +99,54 @@ class FileLoaderWorkerTests(unittest.TestCase):
         worker.configured_sig.connect(configured.append)
 
         with (
-            patch("background_workers.glob.glob", side_effect=[paths, []]),
+            patch("background_workers.glob.glob", side_effect=[paths, [], []]),
             patch("background_workers.AudioTagger", ConcurrentTagger),
         ):
             worker.run()
 
         self.assertEqual(configured, [2])
         self.assertEqual(len(ConcurrentTagger.thread_ids), 2)
+
+    def test_loads_cue_only_for_case_insensitive_same_name_flac_pair(self):
+        files = [
+            "C:/library/1-track.mp3",
+            "C:/library/1-track.flac",
+            "C:/library/2-track.flac",
+        ]
+        cues = ["C:/library/1-track.CUE", "C:/library/orphan.cue"]
+        cue_sheet = {"title": "Album", "tracks": []}
+        finished = []
+        worker = FileLoaderWorker("C:/library", worker_count=2)
+        worker.finished_sig.connect(lambda *args: finished.append(args))
+
+        with (
+            patch("background_workers.glob.glob", side_effect=[[], files, cues]),
+            patch("background_workers.AudioTagger", ConcurrentTagger),
+            patch("background_workers.read_cue_sheet", return_value=cue_sheet) as read_cue,
+        ):
+            worker.run()
+
+        _sortable, all_files_data = finished[0]
+        self.assertEqual(all_files_data[files[1]]["cue_sheet"], cue_sheet)
+        self.assertNotIn("cue_sheet", all_files_data[files[2]])
+        read_cue.assert_called_once_with(cues[0], files[1])
+
+    def test_invalid_cue_does_not_prevent_flac_from_loading(self):
+        flac_path = "C:/library/1-track.flac"
+        finished = []
+        worker = FileLoaderWorker("C:/library", worker_count=1)
+        worker.finished_sig.connect(lambda *args: finished.append(args))
+
+        with (
+            patch("background_workers.glob.glob", side_effect=[[], [flac_path], ["C:/library/1-track.cue"]]),
+            patch("background_workers.AudioTagger", ConcurrentTagger),
+            patch("background_workers.read_cue_sheet", side_effect=ValueError("invalid CUE")),
+        ):
+            worker.run()
+
+        _sortable, all_files_data = finished[0]
+        self.assertEqual(all_files_data[flac_path]["title"], "Track 1")
+        self.assertEqual(all_files_data[flac_path]["cue_sheet_error"], "invalid CUE")
 
 
 class FileLoadProgressDialogTests(unittest.TestCase):

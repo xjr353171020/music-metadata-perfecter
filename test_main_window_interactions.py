@@ -17,7 +17,7 @@ from PIL import Image
 from main_window import MusicEditorWindow
 from metadata_save_service import MetadataRestoreService, MetadataSaveService
 from ui_components import SettingsDialog
-from undo_manager import SavedMetadataTransaction
+from undo_manager import ManagedMetadataSnapshot, SavedMetadataTransaction
 
 
 class SlowTagger:
@@ -516,6 +516,30 @@ class WindowInteractionTests(unittest.TestCase):
         self._wait_until(lambda: not self.window._save_in_progress)
         self.assertEqual(set(self.window._field_flash_animations), {self.window.inputs["title"]})
         self._wait_until(lambda: not self.window._field_flash_animations, timeout=1500)
+
+    def test_cue_album_fills_list_group_only_when_flac_album_is_empty(self):
+        path = next(iter(self.window.album_session.all_files_data))
+        metadata = self.window.album_session.all_files_data[path]
+        metadata["album"] = ""
+        metadata["cue_sheet"] = {"title": "Cue Album", "tracks": []}
+
+        self.assertEqual(self.window._display_album_name(path), "Cue Album")
+        metadata["album"] = "Embedded Album"
+        self.assertEqual(self.window._display_album_name(path), "Embedded Album")
+
+    def test_save_readback_keeps_cue_preview_data_outside_tag_snapshot(self):
+        path = next(iter(self.window.album_session.all_files_data))
+        cue_sheet = {"title": "Cue Album", "tracks": [{"number": 1}]}
+        self.window.album_session.all_files_data[path]["cue_sheet"] = cue_sheet
+        readback = {path: {"title": "Saved", "album": "Embedded Album"}}
+
+        self.window._preserve_cue_sheet_data(readback)
+
+        self.assertIs(readback[path]["cue_sheet"], cue_sheet)
+        self.assertEqual(readback[path]["title"], "Saved")
+        snapshot = ManagedMetadataSnapshot.from_metadata(readback[path])
+        self.assertEqual(snapshot.album, "Embedded Album")
+        self.assertFalse(hasattr(snapshot, "cue_sheet"))
 
     def test_metadata_editor_preserves_typed_case_without_completion(self):
         combo = self.window.inputs["album_artist"]

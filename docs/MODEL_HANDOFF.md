@@ -12,6 +12,7 @@ Verified separations:
 - `save_plan.py` calculates primary and dependent writes without mutation.
 - `metadata_save_service.py` executes plans and restores managed snapshots without widget dependencies.
 - `AudioTagger` encapsulates MP3/FLAC tag interpretation and mutation.
+- `cue_sheet.py` validates same-stem, single-FILE `.cue`/`.flac` pairs and returns read-only track labels/index offsets; CUE preview data is excluded from managed save/restore snapshots.
 - `undo_manager.py` represents editor snapshots, filename-clue provenance, session patches, managed snapshots, saved transactions, and history limits separately from Qt application.
 - `filename_clue.py` owns the Qt-free strict DeepSeek filename contract, evidence validation, cancellation checkpoints, and deterministic whole-result fallback; `FilenameClueWorker` carries its plain result back to the window.
 - MusicBrainz, Apple Music/iTunes, combined source comparison, and artist-name selection have distinct modules.

@@ -47,7 +47,7 @@ main.py
 
 There is no command-line configuration parser, dependency bootstrap, settings schema validation, or database initialization. If the configured directory does not exist, `load_file_list()` returns without starting a loader. An additional window creates a completely new `MusicEditorWindow`, session, and runtime settings copy. Saving settings still updates the process-global persisted defaults and Provider configuration, but already-open windows keep their own workflow/music-directory values. Provider caches remain process-global.
 
-`APP_NAME` is the single user-facing product name used by window titles, startup logs, and the machine-local shortcut. `APP_VERSION` is the single release/log version source. Each behavior-changing iteration updates that constant once; log producers consume it rather than maintaining independent versions. The `v` marker belongs to filenames and display headers, while the configured value itself is currently shaped like `2026.07.19.1`.
+`APP_NAME` is the single user-facing product name used by window titles, startup logs, and the machine-local shortcut. `APP_VERSION` is the single release/log version source. Each behavior-changing iteration updates that constant once; log producers consume it rather than maintaining independent versions. The `v` marker belongs to filenames and display headers, while the configured value itself uses a date-and-iteration shape such as `2026.12.03.2`.
 
 Application icon resources live in `assets/app_icon.png` and `assets/app_icon.ico`. `config.APP_ICON_PATH` resolves the PNG from the source tree or PyInstaller's temporary bundle directory. `main.py` applies it to the `QApplication`, while `build_release.ps1` uses the ICO for the Windows executable and embeds the PNG for runtime use.
 
@@ -64,6 +64,7 @@ For development without VS Code, the supported machine-local entry point is the 
 | `save_plan.py` | `SavePlanRequest`, `SaveItem`, `SavePlan`, `build_save_plan`; pure primary/dependent write rules | stdlib only | Qt, taggers, filesystem I/O | High |
 | `metadata_save_service.py` | `MetadataSaveService`, `MetadataRestoreService`, result DTOs; prepare directory cover resize plans, snapshot, execute, read back, conflict-check | `audio_tagger`, `cover_resize`, `file_workflow`, `save_plan`, `undo_manager` | Widget state, Provider logic | High |
 | `audio_tagger.py` | `AudioTagger`; MP3 ID3 and FLAC read/update/exact managed restore | Mutagen; optional Pillow | UI, album sync, Provider matching | High |
+| `cue_sheet.py` | `read_cue_sheet()`; validate a single-file CUE against its same-name FLAC and parse album/track labels and INDEX 01 offsets | stdlib | Tag writes, audio decoding, UI | Medium: read-only sidecar data |
 | `cover_resize.py` | Decode, fit and pad embedded artwork, and encode exact-size JPEG bytes | Pillow, stdlib | Qt, tag writes | Low |
 | `undo_manager.py` | Editor/saved snapshots, `SessionPatch`, saved transactions, LIFO undo/redo stacks and limits | stdlib only | Applying widgets or writing files | High |
 | `filename_clue.py` | `analyze_filename_clues()`; strict DeepSeek filename contract, evidence validation, cancellation checkpoints, and deterministic whole-result fallback | stdlib, `requests`, `config`, cancellation | Qt, Provider matching, tag writes, caches | High |
@@ -78,7 +79,7 @@ For development without VS Code, the supported machine-local entry point is the 
 | `library_widgets.py` | Touch-safe list/combo/index widgets and smooth scrolling | Qt | Metadata/session rules | Low |
 | `theme.py` | Windows app-theme detection, palette/QSS application, local-style translation, native title-bar mode | Qt, Windows registry/DWM when available | Metadata, Provider, filesystem, session rules | Medium: presentation-wide behavior |
 | `ui_components.py` | Loading, settings, versioned raw-debug/export dialogs | Qt, `config` | Provider matching or save rules | Medium: writes debug logs/settings |
-| `audio_player_widget.py` | `AudioPlayerWidget`; Qt playback and Mutagen duration read | Qt Multimedia, Mutagen | Metadata mutation | Low |
+| `audio_player_widget.py` | `AudioPlayerWidget`; Qt playback, Mutagen duration read, and CUE-segment preview | Qt Multimedia, Mutagen | Metadata mutation or CUE writes | Low |
 | `album_initials.py` | Cross-script album initial/sort key | optional `pypinyin`, `pykakasi` | UI/session mutation | Low |
 | `file_workflow.py` | NCM converter resolution/execution, NCM deletion, audio move, `.lrc` cleanup | stdlib, bundled executable | User confirmation or UI messages | High: destructive operations |
 | `test_*.py` | `unittest` coverage for state, save/restore, UI, cancellation, Apple behavior | production modules, mocks, Qt, optional `ffmpeg` | Production behavior | Low |
@@ -162,8 +163,9 @@ Parallel-source risks:
 
 | Stage | Owner | Input -> output / transformation | Error, cancellation, and source of truth |
 | --- | --- | --- | --- |
-| Local scan | `FileLoaderWorker` | configured directory -> top-level MP3/FLAC paths -> up to four round-robin reader partitions | One `ThreadPoolExecutor` task owns each active partition; per-file exceptions are swallowed; no cancellation/generation; filesystem is source |
+| Local scan | `FileLoaderWorker` | configured directory -> top-level MP3/FLAC paths -> up to four round-robin reader partitions; each same-stem FLAC is optionally paired with a validated same-directory single-file CUE | One `ThreadPoolExecutor` task owns each active partition; CUE errors remain a non-fatal per-file read status; no cancellation/generation; filesystem is source |
 | Tag read | `AudioTagger.read_tags()` | ID3/Vorbis/Picture tags -> normalized metadata dict | Returns empty defaults and prints format read errors; file is source |
+| CUE sidecar read | `cue_sheet.read_cue_sheet()` | CUE text -> album fields, audio-track labels, and 75-frame INDEX 01 offsets | Read-only; rejects multi-file sheets and mismatched FILE references; CUE track data is a supplement, not a tag write or alternate restore snapshot |
 | Loaded state | `on_load_finished()` / `AlbumSession` | worker dict -> `all_files_data`, sortable list | UI thread; in-memory dict becomes current window truth |
 | Selection | `MusicEditorWindow` | selected paths -> `selected_files_data`, mixed/single combo values, cover state | Reads file directly only if path absent from loaded state; selection view is derived |
 | Filename clue draft | `FilenameClueWorker` + `filename_clue.py` + window | explicit single-track basename -> optional DeepSeek five-field result or deterministic local result -> blank unlocked editor fields plus minimal provenance | One uncached 15 s request at most; strict rejection falls back as a whole; cancellation does not fall back; editor remains the only pending metadata source |
@@ -185,6 +187,8 @@ Parallel-source risks:
 MusicBrainz and Apple run sequentially inside one fetch worker. A successful search never writes local tags automatically. Source switching selects a complete normalized result, after which the user may apply individual fields or all eligible fields.
 
 Each local metadata row reserves a fixed 14 x 32 hover target containing an 8 x 8 amber circle. The circle is derived from direct primary-save semantics: it lights only when the field is checked, is not `<保留>`, and its concrete value (`<留白>` means empty) differs from at least one selected Loaded metadata value. Locks do not suppress it, and dependent album synchronization is intentionally not previewed. The tooltip shows the one Loaded metadata value, `（空）`, or `多个不同值`. Selection, editor text, checkbox changes, save/restore read-back, and directory reload refresh this derived presentation.
+
+For a same-stem `.cue`/`.flac` pair, the loader attaches validated read-only CUE data to that FLAC's in-memory metadata. The list may use the CUE album title when the FLAC album tag is empty; the preview shows the album title and a track selector, seeks to `INDEX 01`, and pauses at the next indexed track. CUE-derived display fields never enter managed FLAC snapshots or saved undo fingerprints. The metadata editor and all save/restore operations continue to treat the FLAC's embedded tags as authoritative, and never write the `.cue` file. Only single-FILE sheets whose FILE resolves to the paired FLAC path are accepted.
 
 ### Versioned diagnostics
 
@@ -629,6 +633,7 @@ These helpers currently run synchronously under a wait cursor, so large operatio
 | New metadata Provider | Add a normalized adapter, then review `metadata_api.py`, `background_workers.py`, source controls/cache in `main_window.py`, cancellation, raw-debug format, and Provider tests. Current UI is hard-coded to two sources. |
 | New metadata field | Update `audio_tagger.py` managed mappings, both managed-field lists/snapshot model in `undo_manager.py`, UI `field_configs`, Provider normalized outputs as applicable, save/restore tests, and multi-select/sync policy. |
 | New audio format | Update loader glob/filter, every `AudioTagger` read/update/restore branch, file-move filters, managed restore tests, cover semantics, and packaging dependencies. |
+| New sidecar format | Keep sidecar parsing separate from managed tag snapshots; define pair validation in a stdlib module, attach its read-only data during directory loading, and verify save/restore read-back cannot replace or mutate the sidecar data. |
 | New matching rule | Provider-internal rule belongs in `mb_api.py` or `apple_music_api.py`; cross-source comparability belongs in `metadata_api.py`; add deterministic score/selection tests. |
 | New cover source | Extend `CoverFetchWorker` result/stats/debug handling and cancellation/retry behavior; review gallery and cover tests. Do not write tags there. |
 | New background operation | Add a focused worker/signal contract in `background_workers.py` or a dedicated worker module, then create/clean it in the window with close/cancel rules and stale identity if overlap is possible. |

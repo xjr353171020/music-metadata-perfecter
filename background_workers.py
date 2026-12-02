@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from PyQt6.QtCore import QThread, pyqtSignal
 
 from audio_tagger import AudioTagger
+from cue_sheet import read_cue_sheet
 from filename_clue import analyze_filename_clues
 from metadata_save_service import MetadataRestoreService, MetadataSaveService
 from search_cancellation import SearchCancelled, check_cancelled
@@ -144,7 +145,12 @@ class FileLoaderWorker(QThread):
 
     def run(self):
         files = glob.glob(os.path.join(self.music_dir, "*.mp3"))
-        files += glob.glob(os.path.join(self.music_dir, "*.flac"))
+        flac_files = glob.glob(os.path.join(self.music_dir, "*.flac"))
+        files += flac_files
+        cue_by_stem = {
+            os.path.splitext(os.path.basename(path))[0].casefold(): path
+            for path in glob.glob(os.path.join(self.music_dir, "*.cue"))
+        }
         total = len(files)
         all_files_data = {}
         sortable = []
@@ -166,7 +172,12 @@ class FileLoaderWorker(QThread):
         ) as executor:
             futures = [
                 executor.submit(
-                    self._load_partition, slot, paths, total, start_barrier
+                    self._load_partition,
+                    slot,
+                    paths,
+                    total,
+                    start_barrier,
+                    cue_by_stem,
                 )
                 for slot, paths in active_partitions
             ]
@@ -178,7 +189,7 @@ class FileLoaderWorker(QThread):
         sortable.sort(key=lambda item: item[0])
         self.finished_sig.emit(sortable, all_files_data)
 
-    def _load_partition(self, slot, paths, total, start_barrier):
+    def _load_partition(self, slot, paths, total, start_barrier, cue_by_stem):
         partition_data = {}
         partition_sortable = []
         if start_barrier is not None:
@@ -188,6 +199,15 @@ class FileLoaderWorker(QThread):
         for current, file_path in enumerate(paths, start=1):
             try:
                 data = AudioTagger(file_path).read_tags()
+                if file_path.lower().endswith(".flac"):
+                    cue_path = cue_by_stem.get(
+                        os.path.splitext(os.path.basename(file_path))[0].casefold()
+                    )
+                    if cue_path:
+                        try:
+                            data["cue_sheet"] = read_cue_sheet(cue_path, file_path)
+                        except (OSError, ValueError) as exc:
+                            data["cue_sheet_error"] = str(exc)
                 partition_data[file_path] = data
                 disc_num = self._tag_number(data.get("disc", ""))
                 track_num = self._tag_number(data.get("track", ""))

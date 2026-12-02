@@ -1149,9 +1149,7 @@ class MusicEditorWindow(QMainWindow):
             for item_data, f_path in sorted_data_list:
                 group_id = self.album_session.virtual_album_map.get(f_path)
                 orig_album = str(item_data[0]).strip()
-                current_album = str(
-                    self.album_session.all_files_data.get(f_path, {}).get("album", "")
-                ).strip()
+                current_album = self._display_album_name(f_path)
                 if group_id:
                     display_album = f"临时编组 💽{group_id}"
                     header_id = f"virtual_{group_id}"
@@ -1196,7 +1194,7 @@ class MusicEditorWindow(QMainWindow):
             group_id = self.album_session.virtual_album_map.get(f_path)
             album_sort_key, cover_sort_key = self._physical_album_key(f_path)
             stable_album_sort_key = (
-                item_data[0]
+                self._display_album_name(f_path, item_data[0])
                 if f_path in self._session_modified_album_paths
                 else album_sort_key
             )
@@ -1226,6 +1224,15 @@ class MusicEditorWindow(QMainWindow):
                 os.path.basename(f_path),
             )
         return get_effective_sort_key
+
+    def _display_album_name(self, path, fallback=""):
+        metadata = self.album_session.all_files_data.get(path, {})
+        cue_album = (metadata.get("cue_sheet") or {}).get("title", "")
+        return str(
+            metadata.get("album", "").strip()
+            or str(cue_album).strip()
+            or str(fallback).strip()
+        )
 
     def _header_item(
         self, header_id, display_album, index_album_name, mark_modified=False
@@ -2484,6 +2491,7 @@ class MusicEditorWindow(QMainWindow):
             if cover_only:
                 self._refresh_resized_covers(result.restored_metadata)
             else:
+                self._preserve_cue_sheet_data(result.restored_metadata)
                 for path, metadata in result.restored_metadata.items():
                     self.album_session.all_files_data[path] = metadata
                     item = self._track_item_cache.get(path)
@@ -3028,14 +3036,17 @@ class MusicEditorWindow(QMainWindow):
     def _physical_album_key(self, path, metadata=None):
         if metadata is not None:
             return (
-                str(metadata.get("album", "")).strip().casefold(),
+                str(
+                    metadata.get("album", "").strip()
+                    or (metadata.get("cue_sheet") or {}).get("title", "").strip()
+                ).casefold(),
                 self._cached_cover_fingerprint(metadata.get("cover_data")),
             )
 
         metadata = self.album_session.all_files_data.get(
             path, self.album_session.selected_files_data.get(path, {})
         )
-        album = str(metadata.get("album", "")).strip().casefold()
+        album = self._display_album_name(path).casefold()
         cover_data = metadata.get("cover_data")
         cached = self._physical_album_key_cache.get(path)
         if cached and cached[0] == album and cached[1] is cover_data:
@@ -3060,10 +3071,11 @@ class MusicEditorWindow(QMainWindow):
         refreshed = []
         for old_sort_data, path in self.full_sortable_list:
             data = self.album_session.all_files_data.get(path, {})
+            display_album = self._display_album_name(path)
             album_sort_value = (
                 old_sort_data[0]
                 if preserve_album_order
-                else data.get("album", "")
+                else display_album
             )
             refreshed.append((
                 (
@@ -3091,7 +3103,7 @@ class MusicEditorWindow(QMainWindow):
             if not str(header_id).startswith("album_"):
                 continue
             albums = {
-                str(self.album_session.all_files_data.get(path, {}).get("album", "")).strip()
+                self._display_album_name(path)
                 for path, item in self._track_item_cache.items()
                 if self.file_list.row(item) >= 0
                 and item.data(Qt.ItemDataRole.UserRole + 3) == header_id
@@ -3127,11 +3139,19 @@ class MusicEditorWindow(QMainWindow):
             self.album_session.last_selected_album = next(iter(selected_albums))
         self._refresh_pending_field_indicators()
 
+    def _preserve_cue_sheet_data(self, metadata_by_path):
+        for path, metadata in metadata_by_path.items():
+            loaded = self.album_session.all_files_data.get(path, {})
+            for key in ("cue_sheet", "cue_sheet_error"):
+                if key in loaded:
+                    metadata[key] = loaded[key]
+
     def _refresh_resized_covers(self, metadata_by_path):
         loaded = self.album_session.all_files_data
         changed = {path: data for path, data in metadata_by_path.items() if path in loaded}
         if not changed:
             return
+        self._preserve_cue_sheet_data(changed)
         loaded.update(changed)
         self._sync_selected_metadata_after_write(changed)
         self._invalidate_metadata_caches(changed)
@@ -3297,7 +3317,12 @@ class MusicEditorWindow(QMainWindow):
                 metadata = AudioTagger(path).read_tags()
             self.album_session.selected_files_data[path] = metadata
 
-        self.audio_player.load_track(paths[0])
+        selected_metadata = self.album_session.selected_files_data[paths[0]]
+        self.audio_player.load_track(
+            paths[0],
+            cue_sheet=selected_metadata.get("cue_sheet"),
+            cue_error=selected_metadata.get("cue_sheet_error", ""),
+        )
             
         albums = list(set([self.album_session.selected_files_data[p].get("album", "").strip() for p in self.album_session.selected_files_data]))
         current_album = albums[0] if len(albums) == 1 else "<Multiple>"
@@ -3883,6 +3908,7 @@ class MusicEditorWindow(QMainWindow):
             if result is None:
                 QMessageBox.warning(self, "保存失败", worker_error or "保存任务意外终止。")
                 return
+            self._preserve_cue_sheet_data(result.saved_metadata)
             for path, metadata in result.saved_metadata.items():
                 self.album_session.all_files_data[path] = metadata
             self._reconcile_filename_clue_draft_after_save(result)

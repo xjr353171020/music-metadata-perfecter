@@ -381,6 +381,8 @@ Provider searches intentionally build title, first artist, album, track, and dis
 
 For a pending-field indicator, translate `<留白>` to empty, treat `<保留>` or an unchecked field as no direct write, and compare the remaining concrete editor value with every selected `selected_files_data[path][field]`. At least one difference lights the dot. Do not include locks or dependent album-sync targets in this calculation.
 
+For a paired CUE preview, capture the top-level FLAC path, same-stem CUE path, CUE `FILE` reference, decoded encoding, album/track labels, and `INDEX 01` offsets. Confirm the list uses the sidecar album only when the embedded album is blank, track selection seeks into the FLAC and stops at the next index, and invalid/multi-file CUE sheets leave ordinary FLAC editing available. Save, restore, and cover-resize read-backs must retain only the CUE sidecar reference for preview; verify managed metadata fingerprints and the `.cue` bytes are unchanged by those operations.
+
 ## 9. Reproduction fixtures
 
 No committed audio fixture corpus exists. Current tests use in-memory taggers and generate short temporary MP3/FLAC files with `ffmpeg`. Build a small private/non-copyrighted corpus only when the task needs broader manual or integration reproduction; do not claim it is part of the repository.
