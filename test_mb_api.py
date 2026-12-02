@@ -2,7 +2,12 @@ import unittest
 from unittest.mock import Mock, patch
 from urllib.parse import urlsplit
 
-from mb_api import parse_artist_credit, search_mb, select_release_track_title
+from mb_api import (
+    parse_artist_credit,
+    search_mb,
+    select_recording_artist_credit,
+    select_release_track_title,
+)
 from search_cancellation import SearchCancelled
 
 
@@ -37,6 +42,25 @@ class MusicBrainzNormalizationTests(unittest.TestCase):
         )
         self.assertEqual(select_release_track_title("", "Recording"), "Recording")
 
+
+    def test_recording_artist_credit_precedes_release_track_credit(self):
+        track = {
+            "artist-credit": [{"name": "Johann Sebastian Bach"}],
+            "recording": {"artist-credit": [{"name": "鷺巣詩郎"}]},
+        }
+
+        self.assertEqual(
+            parse_artist_credit(select_recording_artist_credit(track)),
+            "鷺巣詩郎",
+        )
+
+    def test_release_track_credit_falls_back_when_recording_credit_is_missing(self):
+        track = {"artist-credit": [{"name": "Release Artist"}], "recording": {}}
+
+        self.assertEqual(
+            parse_artist_credit(select_recording_artist_credit(track)),
+            "Release Artist",
+        )
 
 class MusicBrainzDirectLookupTests(unittest.TestCase):
     MBID = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
@@ -105,6 +129,49 @@ class MusicBrainzDirectLookupTests(unittest.TestCase):
                 search_mb("", "", "", "1", "", self.MBID, no_cache=True)
 
         lookup.assert_called_once()
+
+
+    def test_release_track_uses_embedded_recording_artist_when_detail_is_unavailable(self):
+        release_id = self.MBID
+        release = Mock(status_code=200, **{"json.return_value": {
+            "title": "Evangelion soundtrack",
+            "artist-credit": [{"name": "鷺巣詩郎"}],
+            "media": [{
+                "position": 3,
+                "tracks": [{
+                    "title": "CHILDHOOD MEMORIES, SHUT AWAY",
+                    "number": "5",
+                    "recording": {
+                        "id": "recording-id",
+                        "artist-credit": [{"name": "鷺巣詩郎"}],
+                    },
+                    "artist-credit": [{"name": "Johann Sebastian Bach"}],
+                }],
+            }],
+        }})
+        recording_detail_unavailable = Mock(status_code=503)
+        with (
+            patch("mb_api._release_tracklist_cache", {}),
+            patch("mb_api._recording_detail_cache", {}),
+            patch("mb_api.cancellable_wait"),
+            patch("mb_api.get_artist_identities", return_value=[]),
+            patch(
+                "mb_api.requests.get",
+                side_effect=[release, recording_detail_unavailable],
+            ),
+        ):
+            success, data, _, message = search_mb(
+                "CHILDHOOD MEMORIES, SHUT AWAY",
+                "Johann Sebastian Bach",
+                "Evangelion soundtrack",
+                "5",
+                "3",
+                release_id,
+                no_cache=True,
+            )
+
+        self.assertTrue(success, message)
+        self.assertEqual(data["artist"], "鷺巣詩郎")
 
 
 if __name__ == "__main__":

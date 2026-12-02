@@ -81,6 +81,20 @@ def parse_artist_credit(artist_credit):
     return "\\\\".join(names)
 
 
+def select_recording_artist_credit(track):
+    """Prefer the recording artist over a release-specific track credit.
+
+    MusicBrainz can attach a different credit to a release track than to the
+    shared recording.  The release credit may describe a work composer or
+    another release-specific attribution, while the application's ``artist``
+    field represents the artist of the actual recording.  The embedded
+    recording credit is therefore authoritative, with the release credit as
+    a compatibility fallback for incomplete responses.
+    """
+    recording = track.get("recording", {}) or {}
+    return recording.get("artist-credit", []) or track.get("artist-credit", [])
+
+
 def select_release_track_title(track_title, recording_title):
     """Prefer the title printed on this release over the shared recording title."""
     return str(track_title or recording_title or "").strip()
@@ -435,11 +449,20 @@ def search_mb(title, artist, album, local_track, local_disc, mbid_override="",
                 
                 rec_obj = t.get("recording", {})
                 rec_id = rec_obj.get("id", "")
-                track_artist_credit = t.get("artist-credit", []) or rec_obj.get("artist-credit", [])
+                release_track_artist_credit = t.get("artist-credit", []) or []
+                track_artist_credit = select_recording_artist_credit(t)
                 t_artist = parse_artist_credit(track_artist_credit)
+                release_track_artist = parse_artist_credit(release_track_artist_credit)
                 
                 score_t_title = calculate_similarity(title, t_title)
-                score_t_artist = calculate_similarity(artist, t_artist)
+                score_t_artist = max(
+                    (
+                        calculate_similarity(artist, candidate)
+                        for candidate in (t_artist, release_track_artist)
+                        if candidate
+                    ),
+                    default=0.0,
+                )
                 
                 track_match_score = score_t_title * 0.75 + score_t_artist * 0.25
                 

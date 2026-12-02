@@ -247,6 +247,8 @@ Normal matching is three-stage:
 2. If no release is found, search `/recording` by title/artist and choose a linked release using album 60% and artist 40%.
 3. Fetch `/release/{id}?inc=recordings+artist-credits`, score tracks as title 75% and artist 25%, then add 2.0 for an exact numeric track match and 0.5 for an exact numeric disc match. Unless `only_album` or direct release mode applies, reject below 0.35. Fetch the chosen recording detail for final title/artist, composer relations, and date fallback.
 
+For the normalized `artist` field, prefer the embedded recording artist credit and fall back to the release-specific track credit only when the recording credit is absent. MusicBrainz may use the release track credit for a work composer or another release-specific attribution; both credits remain eligible as matching clues, but only the recording credit is emitted as the recording artist.
+
 Artist identities come from `/artist/{id}?inc=aliases`, producing MBID, canonical name, country, aliases, locale, and primary flags. Requests use 10 s timeouts and a cancellable 1 s wait before MusicBrainz calls. Direct entity lookups retry the same request once on HTTP 503 after a cancellable 2 s delay. Ordinary fuzzy matching and optional enrichment do not retry. Raw JSON/status records are accumulated for the debug dialog.
 
 Module caches cover release search keys, release tracklists by release ID, recording details by recording ID, and artist identity by artist MBID. `no_cache=True` bypasses reads but successful calls still populate caches.
