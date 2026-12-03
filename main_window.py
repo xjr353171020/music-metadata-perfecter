@@ -271,6 +271,12 @@ class MusicEditorWindow(QMainWindow):
         self.btn_resize_covers.setStyleSheet(workflow_btn_style)
         self.btn_resize_covers.clicked.connect(self.run_cover_resize)
         self._update_cover_resize_tooltip()
+        self.btn_convert_covers_to_jpg = QPushButton("统一为 JPG（保留尺寸）…")
+        self.btn_convert_covers_to_jpg.setStyleSheet(workflow_btn_style)
+        self.btn_convert_covers_to_jpg.setToolTip(
+            "检查当前目录顶层 MP3 / FLAC 的内嵌主封面。确认后转换为 JPG，不缩放。"
+        )
+        self.btn_convert_covers_to_jpg.clicked.connect(lambda: self._start_cover_resize_preview(None))
         btn_convert = QPushButton("🔄 1. 解密 NCM"); btn_convert.setStyleSheet(workflow_btn_style); btn_convert.clicked.connect(self.run_convert)
         btn_move = QPushButton("🚚 2. 移动至曲库"); btn_move.setStyleSheet(workflow_btn_style); btn_move.clicked.connect(self.run_move)
         btn_delete_ncm = QPushButton("🗑️ 删除 NCM"); btn_delete_ncm.setStyleSheet("padding: 10px; font-weight: bold; border-radius: 4px; border: 1px solid #e74c3c; background-color: #fdfbfb; color: #c0392b;"); btn_delete_ncm.clicked.connect(self.confirm_delete_ncm)
@@ -283,6 +289,7 @@ class MusicEditorWindow(QMainWindow):
         tools_layout.addWidget(btn_settings)
         tools_layout.addWidget(self.btn_reload_library)
         tools_layout.addWidget(self.btn_resize_covers)
+        tools_layout.addWidget(self.btn_convert_covers_to_jpg)
         tools_layout.addLayout(ops_layout)
         tools_layout.addLayout(secondary_ops_layout)
         tools_layout.addWidget(btn_clean_lrc)
@@ -1850,6 +1857,9 @@ class MusicEditorWindow(QMainWindow):
         )
 
     def run_cover_resize(self):
+        self._start_cover_resize_preview(get_cover_resize_size(self.window_settings))
+
+    def _start_cover_resize_preview(self, target_size):
         loader = getattr(self, "loader_worker", None)
         if (
             self._save_in_progress
@@ -1861,7 +1871,7 @@ class MusicEditorWindow(QMainWindow):
         ):
             return
         worker = CoverResizePreviewWorker(
-            self.music_dir, get_cover_resize_size(self.window_settings),
+            self.music_dir, target_size,
             service=self._save_service_factory(), parent=self,
         )
         self._start_save_worker(
@@ -1888,20 +1898,26 @@ class MusicEditorWindow(QMainWindow):
             self._end_cover_resize()
 
     def _show_cover_resize_confirmation(self, preview):
-        width, height = preview.target_size
         items = preview.plan.items
         dialog = QMessageBox(self)
         dialog.setWindowModality(Qt.WindowModality.WindowModal)
         dialog.setIcon(QMessageBox.Icon.Warning)
-        dialog.setWindowTitle("确认批量缩放封面")
+        if preview.target_size is None:
+            dialog.setWindowTitle("确认统一封面为 JPG")
+            target = "JPG（保留原图尺寸，不缩放）"
+        else:
+            width, height = preview.target_size
+            dialog.setWindowTitle("确认批量缩放封面")
+            target = f"{width} × {height} 像素 JPEG"
         dialog.setTextFormat(Qt.TextFormat.PlainText)
         dialog.setText(f"将覆盖 {len(items)} 首音频文件的内嵌主封面。")
         dialog.setInformativeText(
             f"目录：{os.path.abspath(preview.directory)}\n"
-            f"目标：{width} × {height} 像素 JPEG\n"
+            f"目标：{target}\n"
             "范围为当前目录顶层的 MP3 / FLAC，不限于所选曲目。\n"
             f"跳过：已有合格封面 {preview.compatible_count} 首、无封面 {preview.no_cover_count} 首、"
             f"检查失败 {len(preview.errors)} 首。\n\n"
+            "JPG 为有损格式，透明区域会填为黑色。\n"
             "只写入封面，不会保存编辑区的未保存改动。"
             "成功写入后可用 Ctrl+Z 撤销。撤销记录受历史容量限制，重新读取目录或退出后会清空。"
         )
@@ -1951,7 +1967,7 @@ class MusicEditorWindow(QMainWindow):
         try:
             self._close_operation_progress_dialog()
             if saved is None:
-                QMessageBox.warning(self, "批量缩放封面失败", worker_error)
+                QMessageBox.warning(self, "批量处理封面失败", worker_error)
                 return
             self._record_saved_changes(saved, cover_only=True)
             self._refresh_resized_covers(saved.saved_metadata)
@@ -1961,6 +1977,7 @@ class MusicEditorWindow(QMainWindow):
             self._end_cover_resize()
 
     def _show_cover_resize_result(self, preview, saved=None):
+        title = "统一封面为 JPG 的结果" if preview.target_size is None else "批量缩放封面结果"
         success_count = len(saved.success_files) if saved else 0
         errors = {**preview.errors, **(saved.errors if saved else {})}
         summary = (
@@ -1973,9 +1990,9 @@ class MusicEditorWindow(QMainWindow):
             details = [f"{os.path.basename(path)} — {errors[path]}" for path in list(errors)[:10]]
             if len(errors) > len(details):
                 details.append(f"另有 {len(errors) - len(details)} 首失败。")
-            QMessageBox.warning(self, "批量缩放封面结果", "\n".join([summary, "", *details]))
+            QMessageBox.warning(self, title, "\n".join([summary, "", *details]))
         else:
-            QMessageBox.information(self, "批量缩放封面结果", summary)
+            QMessageBox.information(self, title, summary)
 
     def _end_cover_resize(self):
         self._cover_resize_preview = None
@@ -3867,7 +3884,10 @@ class MusicEditorWindow(QMainWindow):
         self.save_worker.start()
 
     def _set_save_controls_enabled(self, enabled):
-        for button in (self.btn_skip, self.btn_save_apply, self.btn_save_only, self.btn_resize_covers):
+        for button in (
+            self.btn_skip, self.btn_save_apply, self.btn_save_only,
+            self.btn_resize_covers, self.btn_convert_covers_to_jpg,
+        ):
             button.setEnabled(enabled)
         search_enabled = enabled and not (
             self.is_metadata_search_running()

@@ -268,7 +268,7 @@ class SaveWorker(QThread):
 
 
 class CoverResizePreviewWorker(QThread):
-    """Prepare a directory's cover resize plan without writing any files."""
+    """Prepare a directory's cover JPEG plan without writing any files."""
 
     progress_sig = pyqtSignal(int, int, str, str)
     finished_sig = pyqtSignal(object)

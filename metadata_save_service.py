@@ -43,7 +43,7 @@ class CoverResizePreview:
     """The check results and the exact plan eligible for confirmation."""
 
     directory: str
-    target_size: tuple[int, int]
+    target_size: tuple[int, int] | None
     plan: SavePlan
     errors: Mapping[str, str]
     no_cover_count: int
@@ -74,10 +74,10 @@ class MetadataSaveService:
     def prepare_cover_resize(
         self,
         directory: str,
-        target_size: tuple[int, int],
+        target_size: tuple[int, int] | None,
         progress_callback: Callable[[int, int, str, str], None] | None = None,
     ) -> CoverResizePreview:
-        """Read and prepare a fixed batch, without writing to the audio files."""
+        """Prepare a read-only batch; None converts to JPEG without resizing."""
         paths = list_audio_files(directory)
         items = []
         changes = []

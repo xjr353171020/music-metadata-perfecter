@@ -366,10 +366,10 @@ class WindowInteractionTests(unittest.TestCase):
         self.assertIn("230 × 250", self.window.btn_resize_covers.toolTip())
         reload.assert_not_called()
 
-    def _cover_resize_fixture(self):
+    def _cover_resize_fixture(self, size=(300, 300)):
         path = self.window._loaded_selection_paths[0]
         image_buffer = BytesIO()
-        Image.new("RGB", (300, 300), "blue").save(image_buffer, "PNG")
+        Image.new("RGB", size, "blue").save(image_buffer, "PNG")
         original = image_buffer.getvalue()
         disk = dict(self.window.album_session.all_files_data[path], cover_data=original)
         tagger = Mock()
@@ -387,9 +387,7 @@ class WindowInteractionTests(unittest.TestCase):
         self.window.window_settings.update(COVER_RESIZE_WIDTH=250, COVER_RESIZE_HEIGHT=230)
         return path, tagger, disk
 
-    def _wait_for_cover_confirmation(self):
-        title = "确认批量缩放封面"
-
+    def _wait_for_cover_confirmation(self, title="确认批量缩放封面"):
         def active_confirmation():
             dialog = QApplication.activeModalWidget()
             return isinstance(dialog, QMessageBox) and dialog.windowTitle() == title
@@ -507,6 +505,46 @@ class WindowInteractionTests(unittest.TestCase):
         self.assertEqual(disk, original)
         self.assertIn("没有写入任何文件", warning.call_args.args[2])
         self.assertFalse(self.window.undo_manager.can_undo)
+
+    def test_unify_to_jpg_keeps_size_and_respects_confirmation_and_undo(self):
+        size = (420, 180)
+        path, tagger, disk = self._cover_resize_fixture(size)
+        original = disk.copy()
+        button = self.window.btn_convert_covers_to_jpg
+
+        with patch("metadata_save_service.list_audio_files", return_value=[path]), patch.object(
+            QMessageBox, "information"
+        ) as information, patch.object(QMessageBox, "warning") as warning:
+            for confirmed in (False, True):
+                button.click()
+                dialog, write = self._wait_for_cover_confirmation("确认统一封面为 JPG")
+                try:
+                    self.assertFalse(button.isEnabled())
+                    self.assertFalse(write.isEnabled())
+                    self.assertIn("保留原图尺寸，不缩放", dialog.informativeText())
+                    tagger.replace_cover_data.assert_not_called()
+                    if confirmed:
+                        dialog.checkBox().setChecked(True)
+                        write.click()
+                    else:
+                        dialog.button(QMessageBox.StandardButton.Cancel).click()
+                finally:
+                    if dialog.isVisible():
+                        dialog.reject()
+                self._wait_until(lambda: not self.window._save_in_progress)
+                self.assertTrue(button.isEnabled())
+                if not confirmed:
+                    self.assertEqual(disk, original)
+
+            tagger.replace_cover_data.assert_called_once()
+            self.assertIn("已写入 1 首", information.call_args.args[2])
+            with Image.open(BytesIO(disk["cover_data"])) as image:
+                self.assertEqual((image.format, image.size), ("JPEG", size))
+
+            self.window.perform_undo()
+            self._wait_until(lambda: not self.window._undo_in_progress)
+            self.assertEqual(disk, original)
+        warning.assert_not_called()
 
     def test_successful_save_flashes_only_written_fields(self):
         for key, checkbox in self.window.checkboxes.items():

@@ -7,7 +7,7 @@ from pathlib import Path
 
 from mutagen.flac import FLAC, Picture
 from mutagen.id3 import APIC, ID3, TIT2, TXXX, TYER
-from PIL import Image
+from PIL import Image, features
 
 from audio_tagger import AudioTagger
 from cover_resize import resize_cover_to_jpeg
@@ -68,6 +68,30 @@ class CoverResizeTests(unittest.TestCase):
             self.assertEqual(image.getpixel((20, 0)), (255, 255, 255))
             self.assertIsNone(image.getexif().get(274))
 
+    @unittest.skipUnless(features.check("webp"), "Pillow WebP support is required")
+    def test_format_only_converts_webp_without_resizing(self):
+        size = (480, 180)
+        source = Image.new("RGBA", size, (255, 255, 255, 0))
+        source.paste((255, 255, 255, 255), (80, 40, 400, 140))
+        data = resize_cover_to_jpeg(encode(source, "WEBP", lossless=True), None)
+        with Image.open(BytesIO(data)) as jpeg:
+            self.assertEqual((jpeg.format, jpeg.mode, jpeg.size), ("JPEG", "RGB", size))
+            self.assertFalse(jpeg.info.get("progressive"))
+            self.assertEqual(jpeg.getpixel((10, 10)), (0, 0, 0))
+            self.assertEqual(jpeg.getpixel((240, 90)), (255, 255, 255))
+
+    def test_format_only_keeps_compatible_jpeg_bytes_and_normalizes_orientation(self):
+        source = Image.new("RGB", (80, 40), "white")
+        baseline = encode(source, "JPEG")
+        self.assertIs(resize_cover_to_jpeg(baseline, None), baseline)
+
+        exif = Image.Exif()
+        exif[274] = 6
+        data = resize_cover_to_jpeg(encode(source, "JPEG", exif=exif), None)
+        with Image.open(BytesIO(data)) as jpeg:
+            self.assertEqual(jpeg.size, (40, 80))
+            self.assertIsNone(jpeg.getexif().get(274))
+
 
 @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg is required for real tag fixtures")
 class RealCoverResizeTests(unittest.TestCase):
@@ -89,13 +113,13 @@ class RealCoverResizeTests(unittest.TestCase):
         )
         return str(path)
 
-    def _set_mp3_pictures(self, path, version):
+    def _set_mp3_pictures(self, path, version, front_mime="image/png"):
         tags = ID3(path, translate=False)
         tags.add(TIT2(encoding=1, text=["Original title"]))
         tags.add(TXXX(encoding=1, desc="CUSTOM", text=["keep me"]))
         if version == 3:
             tags.add(TYER(encoding=1, text=["2026"]))
-        tags.add(APIC(encoding=1, type=3, desc="Front", mime="image/png", data=self.front))
+        tags.add(APIC(encoding=1, type=3, desc="Front", mime=front_mime, data=self.front))
         tags.add(APIC(encoding=1, type=4, desc="Back", mime="image/png", data=self.other))
         tags.save(path, v2_version=version)
 
@@ -239,3 +263,50 @@ class RealCoverResizeTests(unittest.TestCase):
         self.assertEqual(result.success_files, [unchanged], result.errors)
         self.assertEqual(result.failed_files, [changed])
         self.assertEqual(Path(changed).read_bytes(), external_version)
+
+    @unittest.skipUnless(features.check("webp"), "Pillow WebP support is required")
+    def test_format_only_handles_real_webp_and_png_covers_with_undo(self):
+        mp3_path = self._audio("webp.mp3")
+        flac_path = self._audio("png.flac")
+        jpg_path = self._audio("already-jpg.flac")
+        mp3_size, flac_size = (420, 180), (180, 420)
+        self.front = encode(Image.new("RGB", mp3_size, "blue"), "WEBP", lossless=True)
+        self._set_mp3_pictures(mp3_path, 3, front_mime="image/webp")
+        png = encode(Image.new("RGB", flac_size, "green"))
+        AudioTagger(flac_path).update_tags({"title": "Keep FLAC title", "cover_data": png})
+        jpg = encode(Image.new("RGB", (301, 151), "red"), "JPEG")
+        AudioTagger(jpg_path).update_tags({"cover_data": jpg})
+        originals = {path: Path(path).read_bytes() for path in (mp3_path, flac_path, jpg_path)}
+
+        service = MetadataSaveService()
+        preview = service.prepare_cover_resize(str(self.directory), None)
+        self.assertIsNone(preview.target_size)
+        self.assertEqual(preview.compatible_count, 1)
+        self.assertEqual({item.path for item in preview.plan.items}, {mp3_path, flac_path}, preview.errors)
+        for path, data in originals.items():
+            self.assertEqual(Path(path).read_bytes(), data)
+
+        result = service.execute(preview.plan)
+        self.assertEqual(set(result.success_files), {mp3_path, flac_path}, result.errors)
+        for path, size in ((mp3_path, mp3_size), (flac_path, flac_size)):
+            data, mime = AudioTagger(path).read_cover()
+            self.assertEqual(mime, "image/jpeg")
+            with Image.open(BytesIO(data)) as image:
+                self.assertEqual((image.format, image.mode, image.size), ("JPEG", "RGB", size))
+        self._assert_mp3_pictures(mp3_path, 3, result.saved_metadata[mp3_path]["cover_data"], "image/jpeg")
+        self.assertEqual(FLAC(flac_path)["title"], ["Keep FLAC title"])
+        self.assertEqual(Path(jpg_path).read_bytes(), originals[jpg_path])
+
+        changes = {
+            path: SavedFileChange(
+                path,
+                ManagedMetadataSnapshot.from_metadata(result.before_metadata[path]),
+                ManagedMetadataSnapshot.from_metadata(result.saved_metadata[path]),
+                cover_only=True,
+            )
+            for path in result.success_files
+        }
+        restored = MetadataRestoreService().execute(changes)
+        self.assertEqual(set(restored.success_files), set(changes), restored.errors)
+        self._assert_mp3_pictures(mp3_path, 3, self.front, "image/webp")
+        self.assertEqual(AudioTagger(flac_path).read_cover(), (png, "image/png"))
