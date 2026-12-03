@@ -88,7 +88,10 @@ class UndoManagerTests(unittest.TestCase):
         before = ManagedMetadataSnapshot(title="before")
         after = ManagedMetadataSnapshot(title="after")
         transaction = SavedMetadataTransaction.create([
-            SavedFileChange("one.mp3", before, after)
+            SavedFileChange(
+                "one.mp3", before, after, cue_path="one.cue",
+                cue_before=b"before cue", cue_after=b"after cue",
+            )
         ])
         transaction.mark_restored(["one.mp3"])
 
@@ -98,6 +101,9 @@ class UndoManagerTests(unittest.TestCase):
         self.assertEqual(redo.action, "redo")
         self.assertEqual(change.before.title, "after")
         self.assertEqual(change.after.title, "before")
+        self.assertEqual(change.cue_path, "one.cue")
+        self.assertEqual(change.cue_before, b"after cue")
+        self.assertEqual(change.cue_after, b"before cue")
 
     def test_cover_bytes_are_deduplicated_and_limits_evict_oldest(self):
         manager = UndoManager(max_commands=2)

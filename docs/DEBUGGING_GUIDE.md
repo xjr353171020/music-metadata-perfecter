@@ -381,7 +381,7 @@ Provider searches intentionally build title, first artist, album, track, and dis
 
 For a pending-field indicator, translate `<留白>` to empty, treat `<保留>` or an unchecked field as no direct write, and compare the remaining concrete editor value with every selected `selected_files_data[path][field]`. At least one difference lights the dot. Do not include locks or dependent album-sync targets in this calculation.
 
-For a paired CUE preview, capture the top-level FLAC path, same-stem CUE path, CUE `FILE` reference, decoded encoding, album/track labels, and `INDEX 01` offsets. Confirm the list uses the sidecar album only when the embedded album is blank, track selection seeks into the FLAC and stops at the next index, and invalid/multi-file CUE sheets leave ordinary FLAC editing available. Save, restore, and cover-resize read-backs must retain only the CUE sidecar reference for preview; verify managed metadata fingerprints and the `.cue` bytes are unchanged by those operations.
+For a paired CUE editor save, record the CUE path/hash loaded by the worker, decoded encoding, line endings, and the four disc fields. Verify `TITLE`, `PERFORMER`, `REM GENRE`, and `REM DATE` stay before `FILE`; track-level metadata, `INDEX`, `FILE`, unknown commands, and unrelated comments remain unchanged. A hash mismatch before save must block the corresponding primary tag write. After success, inspect both FLAC read-back and CUE read-back, then verify undo/redo restores exact CUE bytes and refuses a sidecar edited externally after save. Blank `PERFORMER` clears only the disc-level command, not per-track performers.
 
 ## 9. Reproduction fixtures
 

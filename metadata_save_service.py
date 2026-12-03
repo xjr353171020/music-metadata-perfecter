@@ -8,6 +8,13 @@ from typing import Any, Callable, Mapping
 
 from audio_tagger import AudioTagger
 from cover_resize import resize_cover_to_jpeg
+from cue_sheet import (
+    CueSheetError,
+    prepare_cue_metadata,
+    read_cue_sheet,
+    restore_cue_bytes,
+    write_cue_metadata,
+)
 from file_workflow import list_audio_files
 from save_plan import SaveItem, SavePlan
 from undo_manager import (
@@ -27,6 +34,8 @@ class SaveResult:
     successful_items: list[SaveItem] = field(default_factory=list)
     failed_items: list[SaveItem] = field(default_factory=list)
     before_metadata: dict[str, dict[str, Any]] = field(default_factory=dict)
+    saved_cue_sheets: dict[str, dict[str, Any]] = field(default_factory=dict)
+    cue_changes: dict[str, tuple[str, bytes, bytes]] = field(default_factory=dict)
 
 
 @dataclass
@@ -58,6 +67,7 @@ class RestoreResult:
     conflict_files: list[str] = field(default_factory=list)
     errors: dict[str, str] = field(default_factory=dict)
     restored_metadata: dict[str, dict[str, Any]] = field(default_factory=dict)
+    restored_cue_sheets: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 class MetadataSaveService:
@@ -157,6 +167,9 @@ class MetadataSaveService:
 
         taggers: dict[str, Any] = {}
         capture_errors: dict[str, str] = {}
+        cue_capture_errors: dict[str, str] = {}
+        cue_before_data: dict[str, bytes] = {}
+        cue_prepared_data: dict[str, tuple[bytes, bytes, dict]] = {}
         for item in plan.items:
             if item.path in taggers or item.path in capture_errors:
                 continue
@@ -166,6 +179,21 @@ class MetadataSaveService:
                 taggers[item.path] = tagger
             except Exception as exc:
                 capture_errors[item.path] = f"Unable to capture pre-save snapshot: {exc}"
+            if item.cue_path and item.path not in cue_capture_errors:
+                try:
+                    with open(item.cue_path, "rb") as cue_file:
+                        cue_bytes = cue_file.read()
+                    if item.expected_cue_hash and sha256(cue_bytes).hexdigest() != item.expected_cue_hash:
+                        raise CueSheetError("CUE 文件在载入后已被外部修改")
+                    cue_before_data[item.path] = cue_bytes
+                    cue_prepared_data[item.path] = prepare_cue_metadata(
+                        item.cue_path,
+                        item.path,
+                        dict(item.cue_metadata),
+                        item.expected_cue_hash or sha256(cue_bytes).hexdigest(),
+                    )
+                except Exception as exc:
+                    cue_capture_errors[item.path] = str(exc)
 
         for current, item in enumerate(plan.items, start=1):
             if progress_callback:
@@ -177,6 +205,11 @@ class MetadataSaveService:
             if item.path in capture_errors:
                 result.failed_files.append(item.path)
                 result.errors[item.path] = capture_errors[item.path]
+                result.failed_items.append(item)
+                continue
+            if item.path in cue_capture_errors:
+                result.failed_files.append(item.cue_path)
+                result.errors[item.cue_path] = cue_capture_errors[item.path]
                 result.failed_items.append(item)
                 continue
 
@@ -210,7 +243,35 @@ class MetadataSaveService:
                 result.failed_items.append(item)
                 continue
 
-            successful_paths.add(item.path)
+            cue_write_succeeded = True
+            if item.cue_path:
+                try:
+                    cue_before, cue_after, cue_sheet = write_cue_metadata(
+                        item.cue_path,
+                        item.path,
+                        dict(item.cue_metadata),
+                        item.expected_cue_hash or sha256(cue_before_data[item.path]).hexdigest(),
+                    )
+                    if (
+                        cue_before != cue_prepared_data[item.path][0]
+                        or cue_after != cue_prepared_data[item.path][1]
+                    ):
+                        raise CueSheetError("CUE 文件在准备保存后发生了变化")
+                    result.saved_cue_sheets[item.path] = cue_sheet
+                    if cue_before != cue_after:
+                        result.cue_changes[item.path] = (
+                            item.cue_path,
+                            cue_before,
+                            cue_after,
+                        )
+                except Exception as exc:
+                    cue_write_succeeded = False
+                    result.failed_files.append(item.cue_path)
+                    result.errors[item.cue_path] = str(exc)
+                    result.failed_items.append(item)
+
+            if cue_write_succeeded:
+                successful_paths.add(item.path)
             result.success_files.append(item.path)
             result.successful_items.append(item)
 
@@ -239,27 +300,56 @@ class MetadataRestoreService:
         for current, change in enumerate(pending, start=1):
             if progress_callback:
                 progress_callback(current, total, change)
+            failure_path = change.path
             try:
                 tagger = self._tagger_factory(change.path)
                 current_snapshot = ManagedMetadataSnapshot.from_metadata(
                     self._read_managed(tagger)
                 )
-                if current_snapshot.fingerprint() != change.after.fingerprint():
+                current_fingerprint = current_snapshot.fingerprint()
+                before_fingerprint = change.before.fingerprint()
+                after_fingerprint = change.after.fingerprint()
+                audio_already_restored = current_fingerprint == before_fingerprint
+                if not audio_already_restored and current_fingerprint != after_fingerprint:
                     result.conflict_files.append(change.path)
                     result.errors[change.path] = "File metadata changed after this save"
                     continue
 
-                if change.cover_only:
-                    tagger.replace_cover_data(change.before.cover_data, change.after.cover_data)
-                else:
-                    tagger.restore_managed_tags(change.before)
+                cue_already_restored = True
+                if change.cue_path and change.cue_before is not None and change.cue_after is not None:
+                    failure_path = change.cue_path
+                    with open(change.cue_path, "rb") as cue_file:
+                        current_cue = cue_file.read()
+                    cue_already_restored = current_cue == change.cue_before
+                    if not cue_already_restored and current_cue != change.cue_after:
+                        result.conflict_files.append(change.cue_path)
+                        result.errors[change.cue_path] = "CUE 文件在保存后已被外部修改"
+                        continue
+                    failure_path = change.path
+
+                if not audio_already_restored:
+                    if change.cover_only:
+                        tagger.replace_cover_data(change.before.cover_data, change.after.cover_data)
+                    else:
+                        tagger.restore_managed_tags(change.before)
                 restored = self._read_managed(tagger)
                 restored_snapshot = ManagedMetadataSnapshot.from_metadata(restored)
                 if restored_snapshot.fingerprint() != change.before.fingerprint():
                     raise OSError("Restored metadata did not match the saved snapshot")
+                if not cue_already_restored:
+                    failure_path = change.cue_path
+                    restore_cue_bytes(
+                        change.cue_path,
+                        expected=change.cue_after,
+                        restore=change.cue_before,
+                    )
+                if change.cue_path and change.cue_before is not None:
+                    result.restored_cue_sheets[change.path] = read_cue_sheet(
+                        change.cue_path, change.path
+                    )
             except Exception as exc:
-                result.failed_files.append(change.path)
-                result.errors[change.path] = str(exc)
+                result.failed_files.append(failure_path)
+                result.errors[failure_path] = str(exc)
                 continue
 
             result.success_files.append(change.path)

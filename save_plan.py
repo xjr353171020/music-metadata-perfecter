@@ -22,6 +22,9 @@ class SaveItem:
     depends_on: str | None = None
     expected_cover_hash: str | None = None
     expected_metadata_fingerprint: str | None = None
+    cue_path: str | None = None
+    cue_metadata: Mapping[str, Any] = field(default_factory=dict)
+    expected_cue_hash: str | None = None
 
 
 @dataclass(frozen=True)
@@ -53,15 +56,22 @@ class SavePlanRequest:
 
 def build_save_plan(request: SavePlanRequest) -> SavePlan:
     """Build all direct and dependent tag writes without touching the filesystem."""
-    primary_items = tuple(
-        SaveItem(
+    primary_items = []
+    for path in request.selected_paths:
+        data = request.all_files_data.get(path, {})
+        cue_path, cue_metadata, cue_hash = _cue_save_fields(
+            data, request.field_updates
+        )
+        primary_items.append(SaveItem(
             path=path,
             metadata=dict(request.field_updates),
             cover_data=request.cover_data,
             write_cover=request.cover_modified,
-        )
-        for path in request.selected_paths
-    )
+            cue_path=cue_path if cue_metadata else None,
+            cue_metadata=cue_metadata,
+            expected_cue_hash=cue_hash if cue_metadata else None,
+        ))
+    primary_items = tuple(primary_items)
 
     if len(request.selected_paths) != 1:
         return SavePlan(primary_items)
@@ -123,6 +133,7 @@ def _build_album_sync_items(request: SavePlanRequest, reference_path: str) -> li
             if key in request.checked_fields and not other_locks.get(key, False) and new_value is not None:
                 metadata[key] = new_value
 
+        cue_path, cue_metadata, cue_hash = _cue_save_fields(other_data, metadata)
         items.append(
             SaveItem(
                 path=other_path,
@@ -131,10 +142,26 @@ def _build_album_sync_items(request: SavePlanRequest, reference_path: str) -> li
                 write_cover=bool(new_cover),
                 kind="sync",
                 depends_on=reference_path,
+                cue_path=cue_path,
+                cue_metadata=cue_metadata,
+                expected_cue_hash=cue_hash,
             )
         )
 
     return items
+
+
+def _cue_save_fields(data: Mapping[str, Any], metadata: Mapping[str, Any]):
+    cue_sheet = data.get("cue_sheet") or {}
+    cue_path = cue_sheet.get("path")
+    cue_metadata = {
+        key: value
+        for key, value in metadata.items()
+        if key in {"album", "album_artist", "genre", "date"}
+    }
+    if not cue_path or not cue_metadata:
+        return None, {}, None
+    return cue_path, cue_metadata, cue_sheet.get("source_sha256")
 
 
 def _is_same_album(

@@ -1,7 +1,16 @@
 import unittest
+import os
+import tempfile
+from unittest.mock import patch
 
-from metadata_save_service import MetadataSaveService
+from cue_sheet import CueSheetError
+from metadata_save_service import MetadataRestoreService, MetadataSaveService
 from save_plan import SaveItem, SavePlan, SavePlanRequest, build_save_plan
+from undo_manager import (
+    ManagedMetadataSnapshot,
+    SavedFileChange,
+    SavedMetadataTransaction,
+)
 
 
 class SavePlanTests(unittest.TestCase):
@@ -118,8 +127,317 @@ class SavePlanTests(unittest.TestCase):
 
         self.assertEqual(plan.items[0].metadata, {"album": "New"})
 
+    def test_primary_plan_maps_disc_fields_to_paired_cue(self):
+        cue_sheet = {
+            "path": "one.cue",
+            "source_sha256": "cue-hash",
+            "title": "Old Album",
+            "performer": "Old Artist",
+            "tracks": [],
+        }
+        plan = build_save_plan(self._request(
+            field_updates={
+                "album": "New Album",
+                "album_artist": "New Artist",
+                "title": "Track Title",
+            },
+            all_files_data={"one.mp3": {"album": "Old Album", "cue_sheet": cue_sheet}},
+        ))
+
+        item = plan.items[0]
+        self.assertEqual(item.cue_path, "one.cue")
+        self.assertEqual(item.expected_cue_hash, "cue-hash")
+        self.assertEqual(item.cue_metadata, {
+            "album": "New Album",
+            "album_artist": "New Artist",
+        })
+        self.assertEqual(item.metadata["title"], "Track Title")
+
+    def test_album_sync_plan_updates_paired_cue_disc_artist(self):
+        files = {
+            "one.flac": {
+                "album": "Album", "album_artist": "Old Artist", "cover_data": b"cover",
+                "cue_sheet": {"path": "one.cue", "source_sha256": "one-hash"},
+            },
+            "two.flac": {
+                "album": "Album", "album_artist": "Other Artist", "cover_data": b"cover",
+                "cue_sheet": {"path": "two.cue", "source_sha256": "two-hash"},
+            },
+        }
+
+        plan = build_save_plan(self._request(
+            selected_paths=["one.flac"],
+            field_updates={"album_artist": "New Artist"},
+            checked_fields=frozenset({"album_artist"}),
+            all_files_data=files,
+            selected_files_data={"one.flac": files["one.flac"]},
+            track_paths=list(files),
+        ))
+
+        sync = next(item for item in plan.items if item.kind == "sync")
+        self.assertEqual(sync.path, "two.flac")
+        self.assertEqual(sync.cue_path, "two.cue")
+        self.assertEqual(sync.expected_cue_hash, "two-hash")
+        self.assertEqual(sync.cue_metadata, {
+            "album": "Album",
+            "album_artist": "New Artist",
+        })
+
 
 class MetadataSaveServiceTests(unittest.TestCase):
+    def test_save_and_restore_update_cue_disc_metadata_with_conflict_check(self):
+        with tempfile.TemporaryDirectory() as directory:
+            audio_path = os.path.join(directory, "Disc.flac")
+            cue_path = os.path.join(directory, "Disc.cue")
+            with open(audio_path, "wb") as audio_file:
+                audio_file.write(b"fake audio")
+            original_cue = (
+                'REM DISCID 12345678\n'
+                'FILE "Disc.flac" WAVE\n'
+                'TRACK 01 AUDIO\n'
+                'TITLE "Track title"\n'
+                'PERFORMER "Track performer"\n'
+                'INDEX 01 00:00:00\n'
+            ).encode("utf-8")
+            with open(cue_path, "wb") as cue_file:
+                cue_file.write(original_cue)
+
+            class FakeTagger:
+                values = {
+                    audio_path: {"title": "Track title", "album": "", "album_artist": ""}
+                }
+
+                def __init__(self, path):
+                    self.path = path
+
+                def update_tags(self, metadata):
+                    self.values[self.path].update(metadata)
+
+                def read_tags(self):
+                    return dict(self.values[self.path])
+
+                def restore_managed_tags(self, snapshot):
+                    self.values[self.path] = snapshot.restore_payload()
+
+            from cue_sheet import read_cue_sheet
+
+            cue = read_cue_sheet(cue_path, audio_path)
+            plan = SavePlan((SaveItem(
+                path=audio_path,
+                metadata={"album_artist": "Album Artist"},
+                cue_path=cue_path,
+                cue_metadata={"album_artist": "Album Artist"},
+                expected_cue_hash=cue["source_sha256"],
+            ),))
+            saved = MetadataSaveService(FakeTagger).execute(plan)
+
+            self.assertEqual(saved.success_files, [audio_path])
+            self.assertEqual(FakeTagger.values[audio_path]["album_artist"], "Album Artist")
+            self.assertEqual(saved.saved_cue_sheets[audio_path]["performer"], "Album Artist")
+            with open(cue_path, "rb") as cue_file:
+                saved_cue = cue_file.read()
+            self.assertEqual(saved.cue_changes[audio_path], (cue_path, original_cue, saved_cue))
+            change = SavedFileChange(
+                audio_path,
+                ManagedMetadataSnapshot.from_metadata(saved.before_metadata[audio_path]),
+                ManagedMetadataSnapshot.from_metadata(saved.saved_metadata[audio_path]),
+                cue_path=cue_path,
+                cue_before=original_cue,
+                cue_after=saved_cue,
+            )
+
+            restored = MetadataRestoreService(FakeTagger).execute({audio_path: change})
+
+            self.assertEqual(restored.success_files, [audio_path])
+            self.assertEqual(FakeTagger.values[audio_path]["album_artist"], "")
+            self.assertEqual(restored.restored_cue_sheets[audio_path]["performer"], "")
+            with open(cue_path, "rb") as cue_file:
+                self.assertEqual(cue_file.read(), original_cue)
+            self.assertIn('PERFORMER "Track performer"', original_cue.decode("utf-8"))
+
+            transaction = SavedMetadataTransaction.create([change])
+            transaction.mark_restored([audio_path])
+            redo = transaction.reversed("redo")
+            redone = MetadataRestoreService(FakeTagger).execute(redo.changes)
+            self.assertEqual(redone.success_files, [audio_path])
+            self.assertEqual(FakeTagger.values[audio_path]["album_artist"], "Album Artist")
+            self.assertEqual(redone.restored_cue_sheets[audio_path]["performer"], "Album Artist")
+            with open(cue_path, "rb") as cue_file:
+                self.assertEqual(cue_file.read(), saved_cue)
+
+    def test_restore_refuses_to_overwrite_externally_changed_cue(self):
+        with tempfile.TemporaryDirectory() as directory:
+            audio_path = os.path.join(directory, "Disc.flac")
+            cue_path = os.path.join(directory, "Disc.cue")
+            with open(audio_path, "wb") as audio_file:
+                audio_file.write(b"fake audio")
+            with open(cue_path, "wb") as cue_file:
+                cue_file.write(
+                    b'FILE "Disc.flac" WAVE\nTRACK 01 AUDIO\nINDEX 01 00:00:00\n'
+                )
+
+            class FakeTagger:
+                value = {"title": "Saved", "album_artist": "Saved artist"}
+
+                def __init__(self, _path):
+                    pass
+
+                def read_tags(self):
+                    return dict(self.value)
+
+                def restore_managed_tags(self, snapshot):
+                    self.value = snapshot.restore_payload()
+
+            before_cue = b'FILE "Disc.flac" WAVE\nTRACK 01 AUDIO\nINDEX 01 00:00:00\n'
+            after_cue = before_cue.replace(b"TRACK 01", b"TRACK 01") + b"REM SAVED\n"
+            with open(cue_path, "wb") as cue_file:
+                cue_file.write(after_cue)
+            external_cue = after_cue + b"REM EXTERNAL change\n"
+            with open(cue_path, "wb") as cue_file:
+                cue_file.write(external_cue)
+            change = SavedFileChange(
+                audio_path,
+                ManagedMetadataSnapshot(title="Before"),
+                ManagedMetadataSnapshot(title="Saved", album_artist="Saved artist"),
+                cue_path=cue_path,
+                cue_before=before_cue,
+                cue_after=after_cue,
+            )
+
+            result = MetadataRestoreService(FakeTagger).execute({audio_path: change})
+
+            self.assertEqual(result.conflict_files, [cue_path])
+            self.assertEqual(FakeTagger.value["title"], "Saved")
+            with open(cue_path, "rb") as cue_file:
+                self.assertEqual(cue_file.read(), external_cue)
+
+    def test_save_refuses_stale_cue_before_writing_audio_tags(self):
+        with tempfile.TemporaryDirectory() as directory:
+            audio_path = os.path.join(directory, "Disc.flac")
+            cue_path = os.path.join(directory, "Disc.cue")
+            with open(audio_path, "wb") as audio_file:
+                audio_file.write(b"fake audio")
+            with open(cue_path, "wb") as cue_file:
+                cue_file.write(
+                    b'FILE "Disc.flac" WAVE\nTRACK 01 AUDIO\nINDEX 01 00:00:00\n'
+                )
+            from cue_sheet import read_cue_sheet
+            cue = read_cue_sheet(cue_path, audio_path)
+
+            class FakeTagger:
+                values = {audio_path: {"title": "Original"}}
+                writes = []
+
+                def __init__(self, path):
+                    self.path = path
+
+                def update_tags(self, metadata):
+                    self.writes.append(dict(metadata))
+                    self.values[self.path].update(metadata)
+
+                def read_tags(self):
+                    return dict(self.values[self.path])
+
+            with open(cue_path, "ab") as cue_file:
+                cue_file.write(b"REM EXTERNAL change\n")
+
+            result = MetadataSaveService(FakeTagger).execute(SavePlan((SaveItem(
+                path=audio_path,
+                metadata={"album_artist": "Artist"},
+                cue_path=cue_path,
+                cue_metadata={"album_artist": "Artist"},
+                expected_cue_hash=cue["source_sha256"],
+            ),)))
+
+            self.assertEqual(result.success_files, [])
+            self.assertEqual(result.failed_files, [cue_path])
+            self.assertEqual(FakeTagger.writes, [])
+            self.assertEqual(FakeTagger.values[audio_path]["title"], "Original")
+
+    def test_save_rejects_overlong_cue_performer_before_writing_audio_tags(self):
+        with tempfile.TemporaryDirectory() as directory:
+            audio_path = os.path.join(directory, "Disc.flac")
+            cue_path = os.path.join(directory, "Disc.cue")
+            with open(audio_path, "wb") as audio_file:
+                audio_file.write(b"fake audio")
+            with open(cue_path, "wb") as cue_file:
+                cue_file.write(
+                    b'FILE "Disc.flac" WAVE\nTRACK 01 AUDIO\nINDEX 01 00:00:00\n'
+                )
+            from cue_sheet import read_cue_sheet
+            cue = read_cue_sheet(cue_path, audio_path)
+
+            class FakeTagger:
+                writes = []
+
+                def __init__(self, _path):
+                    pass
+
+                def update_tags(self, metadata):
+                    self.writes.append(metadata)
+
+                def read_tags(self):
+                    return {"title": "Original"}
+
+            result = MetadataSaveService(FakeTagger).execute(SavePlan((SaveItem(
+                path=audio_path,
+                metadata={"album_artist": "A" * 81},
+                cue_path=cue_path,
+                cue_metadata={"album_artist": "A" * 81},
+                expected_cue_hash=cue["source_sha256"],
+            ),)))
+
+            self.assertEqual(result.failed_files, [cue_path])
+            self.assertEqual(FakeTagger.writes, [])
+
+    def test_failed_primary_cue_write_skips_dependent_album_sync(self):
+        writes = []
+
+        class FakeTagger:
+            def __init__(self, path):
+                self.path = path
+
+            def update_tags(self, metadata):
+                writes.append((self.path, dict(metadata)))
+
+            def read_tags(self):
+                return {"album": "Album"}
+
+        with tempfile.TemporaryDirectory() as directory:
+            primary_cue = os.path.join(directory, "primary.cue")
+            sync_cue = os.path.join(directory, "sync.cue")
+            for path in (primary_cue, sync_cue):
+                with open(path, "wb") as cue_file:
+                    cue_file.write(b"cue bytes")
+            plan = SavePlan((
+                SaveItem(
+                    "primary.flac", {"album_artist": "Artist"},
+                    cue_path=primary_cue, cue_metadata={"album_artist": "Artist"},
+                ),
+                SaveItem(
+                    "sync.flac", {"album_artist": "Artist"}, kind="sync",
+                    depends_on="primary.flac", cue_path=sync_cue,
+                    cue_metadata={"album_artist": "Artist"},
+                ),
+            ))
+
+            def prepare(cue_path, *_args):
+                before = b"cue bytes"
+                after = before + b"\nREM PREPARED\n"
+                return before, after, {"performer": "Artist"}
+
+            with patch(
+                "metadata_save_service.prepare_cue_metadata", side_effect=prepare
+            ), patch(
+                "metadata_save_service.write_cue_metadata",
+                side_effect=CueSheetError("CUE write failed"),
+            ):
+                result = MetadataSaveService(FakeTagger).execute(plan)
+
+        self.assertEqual([path for path, _payload in writes], ["primary.flac"])
+        self.assertEqual(result.success_files, ["primary.flac"])
+        self.assertEqual(result.failed_files, [primary_cue])
+
     def test_service_passes_cover_data_to_tagger(self):
         writes = []
 

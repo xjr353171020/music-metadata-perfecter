@@ -8,7 +8,9 @@ from mutagen.flac import FLAC
 from mutagen.id3 import ID3, TXXX
 
 from audio_tagger import AudioTagger
-from metadata_save_service import MetadataRestoreService
+from cue_sheet import read_cue_sheet
+from metadata_save_service import MetadataRestoreService, MetadataSaveService
+from save_plan import SaveItem, SavePlan
 from undo_manager import ManagedMetadataSnapshot, SavedFileChange
 
 
@@ -100,6 +102,54 @@ class RealMetadataRestoreTests(unittest.TestCase):
 
     def test_flac_restore_removes_new_cover(self):
         self._exercise_restore("flac", None)
+
+    def test_flac_and_paired_cue_disc_performer_save_and_restore_together(self):
+        path = self._audio("flac")
+        cue_path = os.path.join(self.temp_dir.name, "sample.cue")
+        original_cue = (
+            'REM DISCID 12345678\n'
+            'FILE "sample.flac" WAVE\n'
+            'TRACK 01 AUDIO\n'
+            'TITLE "Track title"\n'
+            'PERFORMER "Track performer"\n'
+            'INDEX 01 00:00:00\n'
+        ).encode("utf-8")
+        with open(cue_path, "wb") as cue_file:
+            cue_file.write(original_cue)
+
+        tagger = AudioTagger(path)
+        before = ManagedMetadataSnapshot.from_metadata(tagger.read_tags())
+        cue_before = read_cue_sheet(cue_path, path)
+        result = MetadataSaveService().execute(SavePlan((SaveItem(
+            path=path,
+            metadata={"album_artist": "Album performer"},
+            cue_path=cue_path,
+            cue_metadata={"album_artist": "Album performer"},
+            expected_cue_hash=cue_before["source_sha256"],
+        ),)))
+
+        self.assertEqual(result.success_files, [path])
+        self.assertEqual(AudioTagger(path).read_tags()["album_artist"], "Album performer")
+        self.assertEqual(read_cue_sheet(cue_path, path)["performer"], "Album performer")
+        with open(cue_path, "rb") as cue_file:
+            saved_cue = cue_file.read()
+        change = SavedFileChange(
+            path=path,
+            before=before,
+            after=ManagedMetadataSnapshot.from_metadata(result.saved_metadata[path]),
+            cue_path=cue_path,
+            cue_before=original_cue,
+            cue_after=saved_cue,
+        )
+
+        restored = MetadataRestoreService().execute({path: change})
+
+        self.assertEqual(restored.success_files, [path])
+        self.assertEqual(AudioTagger(path).read_tags()["album_artist"], "")
+        self.assertEqual(restored.restored_cue_sheets[path]["performer"], "")
+        with open(cue_path, "rb") as cue_file:
+            self.assertEqual(cue_file.read(), original_cue)
+        self.assertIn(b'PERFORMER "Track performer"', original_cue)
 
     def test_external_change_is_skipped(self):
         path = self._audio("mp3")

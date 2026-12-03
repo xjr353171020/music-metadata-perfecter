@@ -1236,10 +1236,21 @@ class MusicEditorWindow(QMainWindow):
         metadata = self.album_session.all_files_data.get(path, {})
         cue_album = (metadata.get("cue_sheet") or {}).get("title", "")
         return str(
-            metadata.get("album", "").strip()
-            or str(cue_album).strip()
+            str(cue_album).strip()
+            or metadata.get("album", "").strip()
             or str(fallback).strip()
         )
+
+    @staticmethod
+    def _effective_metadata_value(metadata, key):
+        cue_field = {
+            "album": "title",
+            "album_artist": "performer",
+            "genre": "genre",
+            "date": "date",
+        }.get(key)
+        cue_value = (metadata.get("cue_sheet") or {}).get(cue_field, "") if cue_field else ""
+        return cue_value or metadata.get(key, "")
 
     def _header_item(
         self, header_id, display_album, index_album_name, mark_modified=False
@@ -1316,7 +1327,9 @@ class MusicEditorWindow(QMainWindow):
             return {path for path in paths if query in os.path.basename(path).lower()}
         return {
             path for path in paths
-            if query in str(self.album_session.all_files_data.get(path, {}).get(search_type, "")).lower()
+            if query in str(self._effective_metadata_value(
+                self.album_session.all_files_data.get(path, {}), search_type
+            )).lower()
         }
 
     def _set_search_visibility(self, visible_paths):
@@ -1615,7 +1628,10 @@ class MusicEditorWindow(QMainWindow):
                 continue
             path = os.path.join(self.music_dir, self.get_real_filename(item))
             metadata = self.album_session.all_files_data.get(path, {})
-            if any(not str(metadata.get(field, "") or "").strip() for field in required_fields):
+            if any(
+                not str(self._effective_metadata_value(metadata, field) or "").strip()
+                for field in required_fields
+            ):
                 self.file_list.blockSignals(True)
                 self.file_list.clearSelection()
                 item.setSelected(True)
@@ -2130,7 +2146,7 @@ class MusicEditorWindow(QMainWindow):
             return
 
         loaded_values = [
-            str(data.get(key, "") or "")
+            str(self._effective_metadata_value(data, key) or "")
             for data in self.album_session.selected_files_data.values()
         ]
         if not loaded_values:
@@ -2505,10 +2521,14 @@ class MusicEditorWindow(QMainWindow):
                 )
                 return
 
+            self._preserve_cue_sheet_data(result.restored_metadata)
+            for path, cue_sheet in result.restored_cue_sheets.items():
+                if path in result.restored_metadata:
+                    result.restored_metadata[path]["cue_sheet"] = cue_sheet
+
             if cover_only:
                 self._refresh_resized_covers(result.restored_metadata)
             else:
-                self._preserve_cue_sheet_data(result.restored_metadata)
                 for path, metadata in result.restored_metadata.items():
                     self.album_session.all_files_data[path] = metadata
                     item = self._track_item_cache.get(path)
@@ -3054,8 +3074,8 @@ class MusicEditorWindow(QMainWindow):
         if metadata is not None:
             return (
                 str(
-                    metadata.get("album", "").strip()
-                    or (metadata.get("cue_sheet") or {}).get("title", "").strip()
+                    (metadata.get("cue_sheet") or {}).get("title", "").strip()
+                    or metadata.get("album", "").strip()
                 ).casefold(),
                 self._cached_cover_fingerprint(metadata.get("cover_data")),
             )
@@ -3341,7 +3361,10 @@ class MusicEditorWindow(QMainWindow):
             cue_error=selected_metadata.get("cue_sheet_error", ""),
         )
             
-        albums = list(set([self.album_session.selected_files_data[p].get("album", "").strip() for p in self.album_session.selected_files_data]))
+        albums = list(set([
+            self._display_album_name(p).strip()
+            for p in self.album_session.selected_files_data
+        ]))
         current_album = albums[0] if len(albums) == 1 else "<Multiple>"
         
         if hasattr(self, 'chk_auto_clear_mbid') and self.chk_auto_clear_mbid.isChecked():
@@ -3353,7 +3376,10 @@ class MusicEditorWindow(QMainWindow):
 
         for key, cb in self.inputs.items():
             cb.clear()
-            values = list(set([self.album_session.selected_files_data[p].get(key, "") for p in self.album_session.selected_files_data]))
+            values = list(set([
+                self._effective_metadata_value(self.album_session.selected_files_data[p], key)
+                for p in self.album_session.selected_files_data
+            ]))
             if len(values) == 1: 
                 cb.addItems([values[0], "<留白>"])
                 self.update_combo_text(cb, values[0])
@@ -3929,6 +3955,9 @@ class MusicEditorWindow(QMainWindow):
                 QMessageBox.warning(self, "保存失败", worker_error or "保存任务意外终止。")
                 return
             self._preserve_cue_sheet_data(result.saved_metadata)
+            for path, cue_sheet in result.saved_cue_sheets.items():
+                if path in result.saved_metadata:
+                    result.saved_metadata[path]["cue_sheet"] = cue_sheet
             for path, metadata in result.saved_metadata.items():
                 self.album_session.all_files_data[path] = metadata
             self._reconcile_filename_clue_draft_after_save(result)
@@ -3945,6 +3974,11 @@ class MusicEditorWindow(QMainWindow):
             )
 
             saved_paths = {item.path for item in result.successful_items if item.kind == "primary"}
+            cue_failed_paths = {
+                item.path
+                for item in result.failed_items
+                if item.cue_path and item.cue_path in result.errors
+            }
             track_items_by_path = context["track_items_by_path"]
             for item in result.successful_items:
                 if item.kind == "primary":
@@ -3982,12 +4016,16 @@ class MusicEditorWindow(QMainWindow):
 
             self._record_saved_changes(result)
 
-            if set(context.get("selected_paths", ())).issubset(result.saved_metadata):
+            selected_paths = set(context.get("selected_paths", ()))
+            if (
+                selected_paths.issubset(result.saved_metadata)
+                and not selected_paths.intersection(cue_failed_paths)
+            ):
                 self.cover_modified_in_batch = False
                 self._selection_metadata_baseline = self._capture_selection_metadata_state()
                 self._editor_baseline = self._capture_editor_state()
 
-            if context["advance"] and saved_paths:
+            if context["advance"] and saved_paths and not selected_paths.intersection(cue_failed_paths):
                 self.advance_to_next_item(context["items"], auto_search=True)
         finally:
             self._save_in_progress = False
@@ -4002,6 +4040,9 @@ class MusicEditorWindow(QMainWindow):
                 before=ManagedMetadataSnapshot.from_metadata(result.before_metadata[path]),
                 after=ManagedMetadataSnapshot.from_metadata(result.saved_metadata[path]),
                 cover_only=cover_only,
+                cue_path=result.cue_changes.get(path, (None, None, None))[0],
+                cue_before=result.cue_changes.get(path, (None, None, None))[1],
+                cue_after=result.cue_changes.get(path, (None, None, None))[2],
             )
             for path in result.success_files
             if path in result.before_metadata and path in result.saved_metadata

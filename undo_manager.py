@@ -154,6 +154,9 @@ class SavedFileChange:
     before: ManagedMetadataSnapshot
     after: ManagedMetadataSnapshot
     cover_only: bool = False
+    cue_path: str | None = None
+    cue_before: bytes | None = None
+    cue_after: bytes | None = None
 
 
 @dataclass
@@ -202,6 +205,9 @@ class SavedMetadataTransaction:
                     before=change.after,
                     after=change.before,
                     cover_only=change.cover_only,
+                    cue_path=change.cue_path,
+                    cue_before=change.cue_after,
+                    cue_after=change.cue_before,
                 )
                 for change in self.restored_changes.values()
             ),

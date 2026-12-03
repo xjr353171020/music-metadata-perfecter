@@ -62,11 +62,11 @@ For development without VS Code, the supported machine-local entry point is the 
 | `main_window.py` | `MusicEditorWindow`; UI construction, selection/editor coordination, worker lifecycle, source choice, save/undo reporting | All feature modules and Qt | New Provider algorithms, tag encoding, save/restore rules | High |
 | `album_session.py` | `AlbumSession`; loaded/selected metadata, virtual groups, locks, sync keys | stdlib only | Qt, network, filesystem mutation | Medium |
 | `save_plan.py` | `SavePlanRequest`, `SaveItem`, `SavePlan`, `build_save_plan`; pure primary/dependent write rules | stdlib only | Qt, taggers, filesystem I/O | High |
-| `metadata_save_service.py` | `MetadataSaveService`, `MetadataRestoreService`, result DTOs; prepare directory cover resize plans, snapshot, execute, read back, conflict-check | `audio_tagger`, `cover_resize`, `file_workflow`, `save_plan`, `undo_manager` | Widget state, Provider logic | High |
+| `metadata_save_service.py` | `MetadataSaveService`, `MetadataRestoreService`, result DTOs; prepare cover plans, snapshot, execute FLAC/CUE saves, read back, and conflict-check restore | `audio_tagger`, `cover_resize`, `cue_sheet`, `file_workflow`, `save_plan`, `undo_manager` | Widget state, Provider logic | High |
 | `audio_tagger.py` | `AudioTagger`; MP3 ID3 and FLAC read/update/exact managed restore | Mutagen; optional Pillow | UI, album sync, Provider matching | High |
-| `cue_sheet.py` | `read_cue_sheet()`; validate a single-file CUE against its same-name FLAC and parse album/track labels and INDEX 01 offsets | stdlib | Tag writes, audio decoding, UI | Medium: read-only sidecar data |
+| `cue_sheet.py` | Read a paired single-file CUE; atomically update disc-level TITLE/PERFORMER/REM metadata and restore conflict-checked byte snapshots | stdlib | FLAC tag mutation, Qt, audio decoding | Medium: preserve encoding and track commands |
 | `cover_resize.py` | Decode, fit and pad embedded artwork, and encode exact-size JPEG bytes | Pillow, stdlib | Qt, tag writes | Low |
-| `undo_manager.py` | Editor/saved snapshots, `SessionPatch`, saved transactions, LIFO undo/redo stacks and limits | stdlib only | Applying widgets or writing files | High |
+| `undo_manager.py` | Editor snapshots, managed tag snapshots, optional paired CUE byte snapshots, `SessionPatch`, LIFO saved transactions and limits | stdlib only | Applying widgets or writing files | High |
 | `filename_clue.py` | `analyze_filename_clues()`; strict DeepSeek filename contract, evidence validation, cancellation checkpoints, and deterministic whole-result fallback | stdlib, `requests`, `config`, cancellation | Qt, Provider matching, tag writes, caches | High |
 | `metadata_api.py` | Run both Providers, normalize cross-source scores, select a default, retain both results | Provider adapters, cancellation | UI, tag writing | High |
 | `mb_api.py` | MusicBrainz release/recording/artist requests, matching, identities, caches, pacing | `requests`, `config`, cancellation | UI, Apple rules, tag writes | High |
@@ -165,7 +165,7 @@ Parallel-source risks:
 | --- | --- | --- | --- |
 | Local scan | `FileLoaderWorker` | configured directory -> top-level MP3/FLAC paths -> up to four round-robin reader partitions; each same-stem FLAC is optionally paired with a validated same-directory single-file CUE | One `ThreadPoolExecutor` task owns each active partition; CUE errors remain a non-fatal per-file read status; no cancellation/generation; filesystem is source |
 | Tag read | `AudioTagger.read_tags()` | ID3/Vorbis/Picture tags -> normalized metadata dict | Returns empty defaults and prints format read errors; file is source |
-| CUE sidecar read | `cue_sheet.read_cue_sheet()` | CUE text -> album fields, audio-track labels, and 75-frame INDEX 01 offsets | Read-only; rejects multi-file sheets and mismatched FILE references; CUE track data is a supplement, not a tag write or alternate restore snapshot |
+| CUE sidecar read | `cue_sheet.read_cue_sheet()` | CUE text -> disc fields, audio-track labels, INDEX 01 offsets, source path and content hash | Rejects multi-file sheets and mismatched FILE references; disc-level TITLE/PERFORMER must precede FILE in saved output |
 | Loaded state | `on_load_finished()` / `AlbumSession` | worker dict -> `all_files_data`, sortable list | UI thread; in-memory dict becomes current window truth |
 | Selection | `MusicEditorWindow` | selected paths -> `selected_files_data`, mixed/single combo values, cover state | Reads file directly only if path absent from loaded state; selection view is derived |
 | Filename clue draft | `FilenameClueWorker` + `filename_clue.py` + window | explicit single-track basename -> optional DeepSeek five-field result or deterministic local result -> blank unlocked editor fields plus minimal provenance | One uncached 15 s request at most; strict rejection falls back as a whole; cancellation does not fall back; editor remains the only pending metadata source |
@@ -178,17 +178,18 @@ Parallel-source risks:
 | User choice/edit | window | source button/field apply/manual combo edit/checkbox/lock/cover -> pending widget state | Editor undo snapshots changes; locked fields reject Provider application |
 | Save request | `_execute_save()` | widgets/session -> `SavePlanRequest` | `<preserve>` values are omitted; `<blank>` becomes empty string; no filesystem access |
 | Save planning | `build_save_plan()` | request -> immutable `SavePlan` of primary/sync items | Pure; no cancellation; request/session state is source |
-| Save execution | `SaveWorker` + `MetadataSaveService` | plan -> before snapshots, writes, read-back `SaveResult` | Per-item failures continue; dependencies require primary success; no rollback/cancel |
+| Save execution | `SaveWorker` + `MetadataSaveService` | plan -> FLAC before snapshots, managed tag writes/read-back, then paired CUE disc-field updates/read-back | A stale CUE hash blocks its primary write; a later CUE write failure is reported separately after a successful tag write; no transaction-wide rollback/cancel |
 | Tag mutation | `AudioTagger.update_tags()` | partial metadata payload -> MP3/FLAC managed tags | Tagger owns encoding and cover replacement; file becomes persistent truth |
+| CUE mutation | `cue_sheet.write_cue_metadata()` | checked `album`, `album_artist`, `genre`, `date` -> disc `TITLE`, `PERFORMER`, `REM GENRE`, `REM DATE` | Preserves encoding, line endings, unrelated commands and track metadata; writes by same-directory temporary file plus replace |
 | In-memory refresh | `_finish_save()` | successful read-back -> `all_files_data`, current selection mirror, list status/header | Album rename headers update in place and retain their current-session order; failed/skipped paths keep previous values |
-| Saved undo record | `_finish_save()` / `UndoManager` | before/after successful snapshots -> one `SavedMetadataTransaction` | In-memory only; successful paths' editor commands are discarded first |
-| Restore/redo | `RestoreWorker` + `MetadataRestoreService` | saved changes or their reversed snapshots -> conflict-checked exact managed restore -> read-back | Current fingerprint must equal recorded `after`; partial operations remain retryable in their current undo/redo stack |
+| Saved undo record | `_finish_save()` / `UndoManager` | before/after FLAC snapshots plus optional before/after CUE bytes -> one `SavedMetadataTransaction` | In-memory only; successful paths' editor commands are discarded first |
+| Restore/redo | `RestoreWorker` + `MetadataRestoreService` | saved changes or their reversed snapshots -> conflict-checked FLAC restore and exact CUE byte restore -> read-back | Each current side must match either its saved after-state or already-restored before-state; partial operations remain retryable |
 
 MusicBrainz and Apple run sequentially inside one fetch worker. A successful search never writes local tags automatically. Source switching selects a complete normalized result, after which the user may apply individual fields or all eligible fields.
 
 Each local metadata row reserves a fixed 14 x 32 hover target containing an 8 x 8 amber circle. The circle is derived from direct primary-save semantics: it lights only when the field is checked, is not `<保留>`, and its concrete value (`<留白>` means empty) differs from at least one selected Loaded metadata value. Locks do not suppress it, and dependent album synchronization is intentionally not previewed. The tooltip shows the one Loaded metadata value, `（空）`, or `多个不同值`. Selection, editor text, checkbox changes, save/restore read-back, and directory reload refresh this derived presentation.
 
-For a same-stem `.cue`/`.flac` pair, the loader attaches validated read-only CUE data to that FLAC's in-memory metadata. The list may use the CUE album title when the FLAC album tag is empty; the preview shows the album title and a track selector, seeks to `INDEX 01`, and pauses at the next indexed track. CUE-derived display fields never enter managed FLAC snapshots or saved undo fingerprints. The metadata editor and all save/restore operations continue to treat the FLAC's embedded tags as authoritative, and never write the `.cue` file. Only single-FILE sheets whose FILE resolves to the paired FLAC path are accepted.
+For a paired single-file CUE, the editor reads disc-level `TITLE`, `PERFORMER`, `REM GENRE`, and `REM DATE` as fallback/primary values for the album, album artist, genre, and date fields. Those same checked fields are written to FLAC tags and to their canonical disc-level CUE commands before `FILE`; disc `TITLE`/`PERFORMER` values are limited to 80 characters, while per-track `TITLE`, `PERFORMER`, `INDEX`, `FILE`, and unknown commands remain untouched. CUE text retains its detected UTF-8/UTF-8-BOM/GB18030 encoding and line ending style. A source SHA-256 prevents overwriting a sidecar changed since load. Successful CUE writes are recorded as exact before/after bytes alongside the corresponding FLAC snapshot so Ctrl+Z/Ctrl+Y restore both files with conflict checks. Only single-FILE sheets whose FILE resolves to the paired audio path are accepted.
 
 ### Versioned diagnostics
 
@@ -305,13 +306,14 @@ The decision-cache key currently contains candidate country/name pairs but not i
 editor widgets + AlbumSession
   -> SavePlanRequest
   -> build_save_plan()
-  -> SavePlan(primary SaveItem(s), optional dependent sync SaveItem(s))
+  -> SavePlan(primary SaveItem(s) with optional disc-level CUE updates, optional dependent sync SaveItem(s))
   -> SaveWorker
   -> MetadataSaveService.execute()
        -> capture every unique path's managed before-state
        -> enforce depends_on success
        -> AudioTagger.update_tags(payload)
        -> read managed tags back
+       -> update paired CUE after its primary tag write succeeds
   -> SaveResult
   -> MusicEditorWindow updates all_files_data/list/status
   -> SavedMetadataTransaction(before, after) for successful paths
@@ -335,7 +337,7 @@ Responsibility placement:
 - UI input validation/sentinel handling: `MusicEditorWindow`;
 - album/write business rules: `save_plan.py`;
 - mutation ordering, snapshots, read-back, partial result: `metadata_save_service.py`;
-- format-specific validation/encoding: `audio_tagger.py`;
+- FLAC format-specific validation/encoding: `audio_tagger.py`; CUE syntax/serialization: `cue_sheet.py`;
 - progress/dialog/errors/in-memory refresh: `MusicEditorWindow` through `SaveWorker` signals;
 - later user-requested restore: `MetadataRestoreService` and undo transaction, not save execution.
 
@@ -635,7 +637,7 @@ These helpers currently run synchronously under a wait cursor, so large operatio
 | New metadata Provider | Add a normalized adapter, then review `metadata_api.py`, `background_workers.py`, source controls/cache in `main_window.py`, cancellation, raw-debug format, and Provider tests. Current UI is hard-coded to two sources. |
 | New metadata field | Update `audio_tagger.py` managed mappings, both managed-field lists/snapshot model in `undo_manager.py`, UI `field_configs`, Provider normalized outputs as applicable, save/restore tests, and multi-select/sync policy. |
 | New audio format | Update loader glob/filter, every `AudioTagger` read/update/restore branch, file-move filters, managed restore tests, cover semantics, and packaging dependencies. |
-| New sidecar format | Keep sidecar parsing separate from managed tag snapshots; define pair validation in a stdlib module, attach its read-only data during directory loading, and verify save/restore read-back cannot replace or mutate the sidecar data. |
+| New sidecar format | Keep sidecar parsing/serialization separate from tag interpretation; define pair validation and atomic writes in a stdlib module, include before/after bytes in saved transactions, and verify conflict-checked restore. |
 | New matching rule | Provider-internal rule belongs in `mb_api.py` or `apple_music_api.py`; cross-source comparability belongs in `metadata_api.py`; add deterministic score/selection tests. |
 | New cover source | Extend `CoverFetchWorker` result/stats/debug handling and cancellation/retry behavior; review gallery and cover tests. Do not write tags there. |
 | New background operation | Add a focused worker/signal contract in `background_workers.py` or a dedicated worker module, then create/clean it in the window with close/cancel rules and stale identity if overlap is possible. |

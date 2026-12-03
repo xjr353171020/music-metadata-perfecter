@@ -555,15 +555,37 @@ class WindowInteractionTests(unittest.TestCase):
         self.assertEqual(set(self.window._field_flash_animations), {self.window.inputs["title"]})
         self._wait_until(lambda: not self.window._field_flash_animations, timeout=1500)
 
-    def test_cue_album_fills_list_group_only_when_flac_album_is_empty(self):
+    def test_disc_level_cue_metadata_precedes_flac_tags_in_editor(self):
         path = next(iter(self.window.album_session.all_files_data))
         metadata = self.window.album_session.all_files_data[path]
         metadata["album"] = ""
-        metadata["cue_sheet"] = {"title": "Cue Album", "tracks": []}
+        metadata["album_artist"] = ""
+        metadata["cue_sheet"] = {
+            "title": "Cue Album",
+            "performer": "Cue Performer",
+            "tracks": [],
+        }
 
         self.assertEqual(self.window._display_album_name(path), "Cue Album")
+        self.assertEqual(
+            self.window._effective_metadata_value(metadata, "album_artist"),
+            "Cue Performer",
+        )
         metadata["album"] = "Embedded Album"
-        self.assertEqual(self.window._display_album_name(path), "Embedded Album")
+        self.assertEqual(self.window._display_album_name(path), "Cue Album")
+        self.window._on_file_selected_without_undo()
+        self.assertEqual(self.window.inputs["album_artist"].currentText(), "Cue Performer")
+
+    def test_cue_performer_satisfies_missing_first_track_check(self):
+        path = next(iter(self.window.album_session.all_files_data))
+        metadata = self.window.album_session.all_files_data[path]
+        metadata["album_artist"] = ""
+        metadata["cue_sheet"] = {"performer": "Cue Performer", "tracks": []}
+
+        with patch.object(QMessageBox, "information") as information:
+            self.window.locate_first_incomplete_track()
+
+        information.assert_called_once()
 
     def test_save_readback_keeps_cue_preview_data_outside_tag_snapshot(self):
         path = next(iter(self.window.album_session.all_files_data))
