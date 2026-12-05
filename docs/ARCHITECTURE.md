@@ -63,9 +63,9 @@ For development without VS Code, the supported machine-local entry point is the 
 | `album_session.py` | `AlbumSession`; loaded/selected metadata, virtual groups, locks, sync keys | stdlib only | Qt, network, filesystem mutation | Medium |
 | `save_plan.py` | `SavePlanRequest`, `SaveItem`, `SavePlan`, `build_save_plan`; pure primary/dependent write rules | stdlib only | Qt, taggers, filesystem I/O | High |
 | `metadata_save_service.py` | `MetadataSaveService`, `MetadataRestoreService`, result DTOs; prepare cover plans, snapshot, execute FLAC/CUE saves, read back, and conflict-check restore | `audio_tagger`, `cover_resize`, `cue_sheet`, `file_workflow`, `save_plan`, `undo_manager` | Widget state, Provider logic | High |
-| `audio_tagger.py` | `AudioTagger`; MP3 ID3 and FLAC read/update/exact managed restore | Mutagen; optional Pillow | UI, album sync, Provider matching | High |
+| `audio_tagger.py` | `AudioTagger`; MP3 ID3 and FLAC read/update/exact managed restore | Mutagen; optional Pillow; `cover_resize` for oversized FLAC artwork | UI, album sync, Provider matching | High |
 | `cue_sheet.py` | Read a paired single-file CUE; atomically update disc-level TITLE/PERFORMER/REM metadata and restore conflict-checked byte snapshots | stdlib | FLAC tag mutation, Qt, audio decoding | Medium: preserve encoding and track commands |
-| `cover_resize.py` | Decode, fit and pad embedded artwork, and encode exact-size JPEG bytes | Pillow, stdlib | Qt, tag writes | Low |
+| `cover_resize.py` | Decode, fit, pad, and encode artwork; constrain oversized FLAC pictures at the highest fitting JPEG quality before downscaling | Pillow, stdlib | Qt, tag writes | Low |
 | `undo_manager.py` | Editor snapshots, managed tag snapshots, optional paired CUE byte snapshots, `SessionPatch`, LIFO saved transactions and limits | stdlib only | Applying widgets or writing files | High |
 | `filename_clue.py` | `analyze_filename_clues()`; strict DeepSeek filename contract, evidence validation, cancellation checkpoints, and deterministic whole-result fallback | stdlib, `requests`, `config`, cancellation | Qt, Provider matching, tag writes, caches | High |
 | `metadata_api.py` | Run both Providers, normalize cross-source scores, select a default, retain both results | Provider adapters, cancellation | UI, tag writing | High |

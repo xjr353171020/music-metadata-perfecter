@@ -11,6 +11,8 @@ MANAGED_TAG_FIELDS = (
     "track", "disc", "date", "genre", "comment",
 )
 
+FLAC_MAX_METADATA_BLOCK_SIZE = (1 << 24) - 1
+
 try:
     from PIL import Image
     import io
@@ -307,14 +309,34 @@ class AudioTagger:
                 audio["description"] = [v.strip() for v in val.split("\\\\") if v.strip()]
 
         if "cover_data" in new_data:
+            cover_data = new_data["cover_data"]
+            mime = (
+                "image/png"
+                if cover_data and cover_data.startswith(b"\x89PNG\r\n\x1a\n")
+                else "image/jpeg"
+            )
+            description = "Cover"
+            picture_header_size = (
+                8 + len(mime.encode("UTF-8"))
+                + 4 + len(description.encode("UTF-8"))
+                + 20
+            )
+            if cover_data and len(cover_data) + picture_header_size > FLAC_MAX_METADATA_BLOCK_SIZE:
+                if not HAS_PIL:
+                    raise ValueError("封面图片超过 FLAC 上限，当前环境缺少 Pillow，无法自动压缩。")
+                from cover_resize import fit_cover_for_flac
+
+                cover_data = fit_cover_for_flac(cover_data, FLAC_MAX_METADATA_BLOCK_SIZE)
+                mime = "image/jpeg"
+
             audio.clear_pictures()
-            if new_data["cover_data"]:
+            if cover_data:
                 pic = Picture()
                 pic.type = 3
-                pic.mime = "image/png" if new_data["cover_data"][:4] == b'\x89PNG' else "image/jpeg"
-                pic.desc = "Cover"
-                pic.data = new_data["cover_data"]
-                
+                pic.mime = mime
+                pic.desc = description
+                pic.data = cover_data
+
                 if HAS_PIL:
                     try:
                         img = Image.open(io.BytesIO(pic.data))

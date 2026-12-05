@@ -3,14 +3,15 @@ import subprocess
 import tempfile
 import unittest
 from io import BytesIO
+from unittest.mock import patch
 from pathlib import Path
 
 from mutagen.flac import FLAC, Picture
 from mutagen.id3 import APIC, ID3, TIT2, TXXX, TYER
 from PIL import Image, features
 
-from audio_tagger import AudioTagger
-from cover_resize import resize_cover_to_jpeg
+from audio_tagger import AudioTagger, FLAC_MAX_METADATA_BLOCK_SIZE
+from cover_resize import fit_cover_for_flac, resize_cover_to_jpeg
 from metadata_save_service import MetadataRestoreService, MetadataSaveService
 from undo_manager import ManagedMetadataSnapshot, SavedFileChange, SavedMetadataTransaction, UndoManager
 
@@ -93,6 +94,47 @@ class CoverResizeTests(unittest.TestCase):
             self.assertIsNone(jpeg.getexif().get(274))
 
 
+class FlacCoverLimitTests(unittest.TestCase):
+    def _picture_block(self, data, mime="image/jpeg"):
+        picture = Picture()
+        picture.type = 3
+        picture.mime = mime
+        picture.desc = "Cover"
+        picture.data = data
+        return picture
+
+    def test_cover_within_flac_limit_keeps_original_bytes(self):
+        original = encode(Image.new("RGB", (120, 120), "blue"))
+        self.assertIs(fit_cover_for_flac(original, FLAC_MAX_METADATA_BLOCK_SIZE), original)
+
+    def test_oversized_png_keeps_dimensions_and_finds_fitting_jpeg_quality(self):
+        image = Image.effect_noise((256, 256), 100).convert("RGB")
+        original = encode(image)
+        max_block_size = 60_000
+
+        result = fit_cover_for_flac(original, max_block_size)
+        picture = self._picture_block(result)
+
+        with Image.open(BytesIO(result)) as saved:
+            self.assertEqual((saved.format, saved.mode, saved.size), ("JPEG", "RGB", image.size))
+        self.assertLessEqual(len(picture.write()), max_block_size)
+        Picture._writeblock(picture)
+
+    def test_cover_is_downscaled_only_when_minimum_quality_cannot_fit(self):
+        image = Image.effect_noise((512, 512), 100).convert("RGB")
+        original = encode(image)
+        max_block_size = 10_000
+
+        result = fit_cover_for_flac(original, max_block_size)
+        picture = self._picture_block(result)
+
+        with Image.open(BytesIO(result)) as saved:
+            self.assertEqual(saved.format, "JPEG")
+            self.assertLess(saved.width, image.width)
+            self.assertLess(saved.height, image.height)
+        self.assertLessEqual(len(picture.write()), max_block_size)
+
+
 @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg is required for real tag fixtures")
 class RealCoverResizeTests(unittest.TestCase):
     def setUp(self):
@@ -132,6 +174,46 @@ class RealCoverResizeTests(unittest.TestCase):
             self.assertEqual(str(tags["TYER"].text[0]), "2026")
         self.assertEqual((tags["APIC:Front"].mime, tags["APIC:Front"].data), (mime, front_data))
         self.assertEqual((tags["APIC:Back"].mime, tags["APIC:Back"].data), ("image/png", self.other))
+
+    def test_flac_undo_and_redo_after_auto_compressing_cover(self):
+        path = self._audio("over-limit-cover-undo.flac")
+        tagger = AudioTagger(path)
+        before = ManagedMetadataSnapshot.from_metadata(tagger.read_managed_tags())
+        image = Image.effect_noise((256, 256), 100).convert("RGB")
+        original = encode(image)
+
+        with patch("audio_tagger.FLAC_MAX_METADATA_BLOCK_SIZE", 60_000):
+            tagger.update_tags({"title": "Undoable cover", "cover_data": original})
+            after = ManagedMetadataSnapshot.from_metadata(tagger.read_managed_tags())
+            changes = {path: SavedFileChange(path, before, after)}
+            restored = MetadataRestoreService().execute(changes)
+
+        self.assertEqual(restored.success_files, [path], restored.errors)
+        self.assertIsNone(AudioTagger(path).read_cover()[0])
+
+        redo = MetadataRestoreService().execute(SavedMetadataTransaction.create(
+            [SavedFileChange(path, after, before)]
+        ).changes)
+        self.assertEqual(redo.success_files, [path], redo.errors)
+        data, mime = AudioTagger(path).read_cover()
+        self.assertEqual(mime, "image/jpeg")
+        self.assertEqual(data, after.cover_data)
+
+    def test_flac_save_auto_compresses_over_limit_cover(self):
+        path = self._audio("over-limit-cover.flac")
+        image = Image.effect_noise((256, 256), 100).convert("RGB")
+        original = encode(image)
+
+        with patch("audio_tagger.FLAC_MAX_METADATA_BLOCK_SIZE", 60_000):
+            AudioTagger(path).update_tags({"title": "Saved with cover", "cover_data": original})
+
+        saved_data, mime = AudioTagger(path).read_cover()
+        self.assertEqual(mime, "image/jpeg")
+        with Image.open(BytesIO(saved_data)) as saved:
+            self.assertEqual((saved.format, saved.size), ("JPEG", image.size))
+        flac = FLAC(path)
+        self.assertEqual(flac["title"], ["Saved with cover"])
+        self.assertLessEqual(len(flac.pictures[0].write()), FLAC_MAX_METADATA_BLOCK_SIZE)
 
     def test_mp3_versions_and_flac_preserve_secondary_images_and_support_undo_redo(self):
         versions = {self._audio("v23.mp3"): 3, self._audio("v24.MP3"): 4}
