@@ -106,8 +106,8 @@ For every code change:
 4. Reproduce the issue with exact workflow and input metadata.
 5. Add or update a deterministic regression test when the existing `unittest` infrastructure permits.
 6. Fix the earliest incorrect state or transformation, not the final visible symptom.
-7. Run targeted tests with the configured interpreter.
-8. Run the broader relevant suite; use the full suite for shared state, save, undo, worker, or Provider-contract changes.
+7. For an isolated change, run its focused test or module once. For a cross-module change, run all relevant modules together in one invocation.
+8. Use the full suite for shared state, save, undo, worker, or Provider-contract changes. Do not rerun focused tests that are already included in the chosen broader suite unless the code changes again.
 9. Report unresolved uncertainty, skipped checks, external-service limitations, and any documentation impact in Simplified Chinese.
 
 ## Refactoring rules
@@ -156,6 +156,8 @@ Examples of targeted, existing test modules:
 ```
 
 `test_metadata_restore.py` requires `ffmpeg` on `PATH` and skips its real-file class when unavailable. At the `2026.07.17.1` release build, the configured interpreter ran all 83 discovered tests successfully, including the `ffmpeg` cases. Network tests mock external calls; the suite does not validate live MusicBrainz, Apple, Cover Art Archive, or DeepSeek behavior.
+
+Choose one final test set per code change. If a required broad run stalls after completing some modules, diagnose the stall and run only the unfinished modules instead of restarting completed tests. Avoid overlapping targeted and broad invocations when the later command includes the same tests.
 
 For metadata-byte investigation, `.test_audio_meta_diff.py` is an existing standalone diagnostic script; see `docs/DEBUGGING_GUIDE.md`. It is not part of `unittest` discovery. `build_release.ps1` is the verified Windows packaging entry point and requires the configured interpreter path. No project-level lint/type-check command exists in the repository.
 

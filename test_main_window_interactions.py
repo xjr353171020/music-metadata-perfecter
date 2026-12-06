@@ -576,20 +576,9 @@ class WindowInteractionTests(unittest.TestCase):
         self.window._on_file_selected_without_undo()
         self.assertEqual(self.window.inputs["album_artist"].currentText(), "Cue Performer")
 
-    def test_cue_performer_satisfies_missing_first_track_check(self):
-        path = next(iter(self.window.album_session.all_files_data))
-        metadata = self.window.album_session.all_files_data[path]
-        metadata["album_artist"] = ""
-        metadata["cue_sheet"] = {"performer": "Cue Performer", "tracks": []}
-
-        with patch.object(QMessageBox, "information") as information:
-            self.window.locate_first_incomplete_track()
-
-        information.assert_called_once()
-
-    def test_cue_disc_does_not_require_single_track_fields(self):
-        path = next(iter(self.window.album_session.all_files_data))
-        metadata = self.window.album_session.all_files_data[path]
+    def test_missing_scan_uses_disc_fields_for_cue_and_track_fields_for_audio(self):
+        cue_path = next(iter(self.window.album_session.all_files_data))
+        metadata = self.window.album_session.all_files_data[cue_path]
         metadata.update({
             "title": "",
             "artist": "",
@@ -614,8 +603,20 @@ class WindowInteractionTests(unittest.TestCase):
 
         with patch.object(QMessageBox, "information") as information:
             self.window.locate_first_incomplete_track()
+            information.assert_called_once()
+
+            regular_path = next(
+                path for path in self.window.album_session.all_files_data
+                if path != cue_path
+            )
+            self.window.album_session.all_files_data[regular_path]["artist"] = ""
+            self.window.locate_first_incomplete_track()
 
         information.assert_called_once()
+        self.assertEqual(
+            self.window.file_list.currentItem().data(Qt.ItemDataRole.UserRole),
+            os.path.basename(regular_path),
+        )
 
     def test_save_readback_keeps_cue_preview_data_outside_tag_snapshot(self):
         path = next(iter(self.window.album_session.all_files_data))
