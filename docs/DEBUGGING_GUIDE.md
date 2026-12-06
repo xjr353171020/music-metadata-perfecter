@@ -401,6 +401,7 @@ Recommended cases:
 - mixed multi-selection values using preserve/blank choices;
 - physical album split by different covers;
 - virtual album containing different original album names/covers;
+- paired CUE disc whose FLAC has blank single-track fields but whose disc fields are present;
 - cover-only and text-only updates;
 - no-cover before/after restore;
 - partial snapshot/write/read-back failure;

@@ -1621,13 +1621,19 @@ class MusicEditorWindow(QMainWindow):
             self.resolution_label.setText("分辨率: -")
 
     def locate_first_incomplete_track(self):
-        required_fields = ("title", "artist", "album", "album_artist", "track", "disc", "date")
+        single_track_fields = (
+            "title", "artist", "album", "album_artist", "track", "disc", "date"
+        )
+        cue_disc_fields = ("album", "album_artist", "date")
         for row in range(self.file_list.count()):
             item = self.file_list.item(row)
             if item.data(Qt.ItemDataRole.UserRole + 2) != "track":
                 continue
             path = os.path.join(self.music_dir, self.get_real_filename(item))
             metadata = self.album_session.all_files_data.get(path, {})
+            required_fields = (
+                cue_disc_fields if metadata.get("cue_sheet") else single_track_fields
+            )
             if any(
                 not str(self._effective_metadata_value(metadata, field) or "").strip()
                 for field in required_fields

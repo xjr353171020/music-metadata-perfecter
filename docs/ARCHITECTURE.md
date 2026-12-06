@@ -191,6 +191,8 @@ Each local metadata row reserves a fixed 14 x 32 hover target containing an 8 x 
 
 For a paired single-file CUE, the editor reads disc-level `TITLE`, `PERFORMER`, `REM GENRE`, and `REM DATE` as fallback/primary values for the album, album artist, genre, and date fields. Those same checked fields are written to FLAC tags and to their canonical disc-level CUE commands before `FILE`; disc `TITLE`/`PERFORMER` values are limited to 80 characters, while per-track `TITLE`, `PERFORMER`, `INDEX`, `FILE`, and unknown commands remain untouched. CUE text retains its detected UTF-8/UTF-8-BOM/GB18030 encoding and line ending style. A source SHA-256 prevents overwriting a sidecar changed since load. Successful CUE writes are recorded as exact before/after bytes alongside the corresponding FLAC snapshot so Ctrl+Z/Ctrl+Y restore both files with conflict checks. Only single-FILE sheets whose FILE resolves to the paired audio path are accepted.
 
+The `缺失首曲` scan treats a valid paired CUE as a multi-track disc. It checks the effective disc fields `album`, `album_artist`, and `date`, while blank FLAC-level `title`, `artist`, `track`, and `disc` fields do not make that CUE disc incomplete. Ordinary MP3/FLAC files continue to require the full single-track field set.
+
 ### Versioned diagnostics
 
 The application produces three diagnostic log families tied to the same `APP_VERSION`:

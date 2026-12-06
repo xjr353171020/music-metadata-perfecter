@@ -587,6 +587,36 @@ class WindowInteractionTests(unittest.TestCase):
 
         information.assert_called_once()
 
+    def test_cue_disc_does_not_require_single_track_fields(self):
+        path = next(iter(self.window.album_session.all_files_data))
+        metadata = self.window.album_session.all_files_data[path]
+        metadata.update({
+            "title": "",
+            "artist": "",
+            "album": "",
+            "album_artist": "",
+            "track": "",
+            "disc": "",
+            "date": "",
+            "cue_sheet": {
+                "title": "NEON GENESIS EVANGELION / SINGLE COLLECTION",
+                "performer": "Various Artists",
+                "date": "2003",
+                "tracks": [{
+                    "number": 1,
+                    "title": "",
+                    "performer": "",
+                    "start_ms": 0,
+                    "end_ms": None,
+                }],
+            },
+        })
+
+        with patch.object(QMessageBox, "information") as information:
+            self.window.locate_first_incomplete_track()
+
+        information.assert_called_once()
+
     def test_save_readback_keeps_cue_preview_data_outside_tag_snapshot(self):
         path = next(iter(self.window.album_session.all_files_data))
         cue_sheet = {"title": "Cue Album", "tracks": [{"number": 1}]}
