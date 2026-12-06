@@ -1,6 +1,9 @@
 # -*- coding: utf-8 -*-
+import json
 import unittest
 from unittest.mock import Mock, patch
+
+import requests
 
 from apple_music_api import _resolve_artist_localization, search_apple_music
 from mb_api import get_artist_identities
@@ -194,6 +197,78 @@ class AppleMusicSearchTests(unittest.TestCase):
 
         self.assertTrue(success)
         self.assertEqual(data["album"], "陳奕迅 國語精選")
+
+    def test_direct_collection_uses_page_metadata_and_disc_when_itunes_is_unreachable(self):
+        collection_id = "123456789"
+        page_url = f"https://music.apple.com/cn/album/test-album/{collection_id}"
+        header = {
+            "contentDescriptor": {"identifiers": {"storeAdamID": collection_id}},
+            "title": "测试专辑",
+            "subtitleLinks": [{"title": "专辑艺术家"}],
+            "artwork": {
+                "dictionary": {"url": "https://is1-ssl.mzstatic.com/image/{w}x{h}{c}.{f}"},
+            },
+        }
+        first_song = {
+            "contentDescriptor": {"kind": "song", "identifiers": {"storeAdamID": "10"}},
+            "title": "第一碟", "trackNumber": 1, "discNumber": 1,
+        }
+        second_song = {
+            "contentDescriptor": {"kind": "song", "identifiers": {"storeAdamID": "11"}},
+            "title": "第二碟", "trackNumber": 1, "discNumber": 2,
+            "artistName": "曲目艺术家",
+        }
+        sections = [
+            {"id": f"album-detail-header-section - {collection_id}", "items": [header]},
+            {"id": "track-list - 8888", "items": [{**second_song, "title": "其他专辑"}]},
+            {"id": f"track-list - {collection_id} - 1", "items": [first_song]},
+            {"id": f"track-list - {collection_id} - 2", "items": [second_song]},
+        ]
+        model = json.dumps({"data": [{"data": {"sections": sections}}]}, ensure_ascii=False)
+        html = (
+            '<meta property="music:release_date" content="2025-10-05T00:00:00.000Z">'
+            f'<script id="serialized-server-data" type="application/json">{model}</script>'
+        )
+        response = Mock(url=page_url, content=html.encode("utf-8"))
+
+        with (
+            patch("apple_music_api._lookup_collection", side_effect=requests.ConnectionError),
+            patch("apple_music_api._album_page_cache", {}),
+            patch("apple_music_api.requests.get", return_value=response) as get_page,
+        ):
+            for no_cache in (False, False, True):
+                with self.subTest(no_cache=no_cache):
+                    success, data, _, message = search_apple_music(
+                        "标题待修复", "", "", "1", "2",
+                        collection_id_override=collection_id, no_cache=no_cache,
+                    )
+
+                    self.assertTrue(success, message)
+                    self.assertEqual(data["title"], "第二碟")
+                    self.assertEqual(data["artist"], "曲目艺术家")
+                    self.assertEqual(data["album"], "测试专辑")
+                    self.assertEqual(data["album_artist"], "专辑艺术家")
+                    self.assertEqual(data["date"], "2025-10-05")
+                    self.assertEqual(data["disc"], "2")
+                    self.assertEqual(data["medium_count"], 2)
+                    self.assertEqual(data["apple_artwork_url"], "https://is1-ssl.mzstatic.com/image/100x100bb.jpg")
+
+        self.assertEqual(get_page.call_count, 2)
+
+    def test_direct_collection_rejects_a_redirect_to_another_album(self):
+        response = Mock(url="https://music.apple.com/cn/album/different-album/987654321")
+        with (
+            patch("apple_music_api._lookup_collection", return_value={"results": []}),
+            patch("apple_music_api._album_page_cache", {}),
+            patch("apple_music_api.requests.get", return_value=response),
+        ):
+            success, _, trace, _ = search_apple_music(
+                "Target", "Artist", "Album", "1", "",
+                collection_id_override="123456789",
+            )
+
+        self.assertFalse(success)
+        self.assertTrue(any("不同的店铺或专辑" in content for _, content in trace))
 
 
 if __name__ == "__main__":

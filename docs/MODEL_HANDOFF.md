@@ -56,6 +56,8 @@ Both directory cover modes use `CoverResizePreviewWorker` for read-only preparat
 
 `mb_api.py` and `apple_music_api.py` return a common metadata shape, while `metadata_api.py` performs comparable whole-source selection. Provider-specific search changes should stay in their adapter; cross-source changes belong only in the combiner.
 
+For a specified Apple collection ID, the adapter can recover a missing iTunes track list from the matching storefront's public album page. It validates the storefront and album ID, caches successful page reads, and uses the existing track selection and artwork output.
+
 The window builds Provider identity arguments and candidate comparison styles from the current Editor draft. Multi-artist queries keep the existing first-artist rule, and multi-selection `<保留>` comparison expands to the selected Loaded metadata values. `FetchWorker.local_metadata` remains a debug-only Loaded metadata snapshot.
 
 ### Worker signal boundary

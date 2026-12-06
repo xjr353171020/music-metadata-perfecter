@@ -212,6 +212,7 @@ For Apple, inspect:
 - `_collection_lookup_countries()` order and missing-tracklist fallback;
 - per-song title/album/lead-artist score and numeric additions;
 - direct collection track/disc exact-match behavior;
+- direct collection responses with an album record and zero songs, followed by the public album page's storefront, track count, or lookup failure;
 - collection release date versus track release date;
 - selected storefront, any track relocalization, and artist candidate list;
 - album/collection/track cache keys, 12 s network errors, and cancellation checkpoints.

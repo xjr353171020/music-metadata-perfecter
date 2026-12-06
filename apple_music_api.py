@@ -2,9 +2,10 @@
 """Apple Music/iTunes Search API adapter for metadata lookup.
 
 The Search API's ``entity=album`` response contains only collection data.  A
-second lookup with ``entity=song`` is therefore required before it can be
-compared fairly with MusicBrainz's track-level result.
+second lookup with ``entity=song`` usually provides the tracks. A specified
+album can also use its public Apple Music tracklist when iTunes omits it.
 """
+from html.parser import HTMLParser
 import json
 import re
 import urllib.parse
@@ -18,8 +19,10 @@ from search_cancellation import check_cancelled
 
 ITUNES_SEARCH_URL = "https://itunes.apple.com/search"
 ITUNES_LOOKUP_URL = "https://itunes.apple.com/lookup"
+APPLE_MUSIC_URL = "https://music.apple.com"
 _album_search_cache = {}
 _album_lookup_cache = {}
+_album_page_cache = {}
 _track_lookup_cache = {}
 _DECISIVE_MATCH_SCORE = 0.90
 
@@ -142,6 +145,134 @@ def _lookup_collection(collection_id, country, no_cache, raw_json_list, cancel_e
     return data
 
 
+class _AlbumPageParser(HTMLParser):
+    """Extract the public album model and release date from Apple Music HTML."""
+
+    def __init__(self):
+        super().__init__()
+        self.album_model = ""
+        self.release_date = ""
+        self._reading_model = False
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "script":
+            self._reading_model = dict(attrs).get("id") == "serialized-server-data"
+        elif tag == "meta":
+            attrs = dict(attrs)
+            if attrs.get("property") == "music:release_date":
+                self.release_date = attrs.get("content") or ""
+
+    def handle_data(self, data):
+        if self._reading_model:
+            self.album_model += data
+
+    def handle_endtag(self, tag):
+        if tag == "script":
+            self._reading_model = False
+
+
+def _parse_album_page(html, collection_id):
+    parser = _AlbumPageParser()
+    parser.feed(html)
+    if not parser.album_model:
+        raise ValueError("Apple Music 页面缺少专辑数据")
+    model = json.loads(parser.album_model)
+    sections = [
+        section for page in model["data"] for section in page["data"]["sections"]
+    ]
+
+    header = next((
+        item for section in sections
+        if section.get("id") == f"album-detail-header-section - {collection_id}"
+        for item in section["items"]
+        if item["contentDescriptor"]["identifiers"]["storeAdamID"] == collection_id
+    ), None)
+    if not header or not header.get("title"):
+        raise ValueError("Apple Music 页面缺少指定专辑")
+
+    album_artist = ", ".join(
+        link["title"] for link in header.get("subtitleLinks") or [] if link.get("title")
+    )
+    artwork = (header.get("artwork") or {}).get("dictionary") or {}
+    artwork_url = (
+        (artwork.get("url") or "")
+        .replace("{w}", "100")
+        .replace("{h}", "100")
+        .replace("{c}", "bb")
+        .replace("{f}", "jpg")
+    )
+    collection = {
+        "collectionId": collection_id,
+        "collectionName": header["title"],
+        "artistName": album_artist,
+        "releaseDate": parser.release_date,
+        "artworkUrl100": artwork_url if "{" not in artwork_url else "",
+    }
+
+    songs = []
+    track_section_id = f"track-list - {collection_id}"
+    for section in sections:
+        section_id = section.get("id", "")
+        if section_id != track_section_id and not section_id.startswith(f"{track_section_id} - "):
+            continue
+        for item in section["items"]:
+            descriptor = item.get("contentDescriptor") or {}
+            track_id = (descriptor.get("identifiers") or {}).get("storeAdamID", "")
+            if descriptor.get("kind") != "song" or not str(track_id).isdigit() or not item.get("title"):
+                continue
+            songs.append({
+                "trackId": track_id,
+                "trackName": item["title"],
+                "artistName": item.get("artistName") or album_artist,
+                "composerName": item.get("composer") or "",
+                "trackNumber": item.get("trackNumber"),
+                "discNumber": item.get("discNumber"),
+            })
+    if not songs:
+        raise ValueError("Apple Music 页面缺少指定专辑的曲目")
+    disc_count = max(safe_int(song["discNumber"]) or 1 for song in songs)
+    for song in songs:
+        song["discCount"] = disc_count
+    return collection, songs
+
+
+def _lookup_album_page(collection_id, country, no_cache, raw_json_list, cancel_event=None):
+    check_cancelled(cancel_event)
+    key = (collection_id, country)
+    label = f"🍎 Apple Music 专辑网页 [{country.upper()}]"
+    if not no_cache and key in _album_page_cache:
+        collection, songs, url = _album_page_cache[key]
+        label += "（缓存）"
+    else:
+        response = requests.get(
+            f"{APPLE_MUSIC_URL}/{country}/album/{collection_id}",
+            headers={"Accept": "text/html", "User-Agent": "MusicMetaAutoTagger/6.0"},
+            timeout=12,
+        )
+        check_cancelled(cancel_event)
+        response.raise_for_status()
+        url = response.url
+        page_url = urllib.parse.urlsplit(url)
+        album_path = rf"/{country}/album/(?:[^/]+/)?{collection_id}/?"
+        if (
+            page_url.scheme != "https" or page_url.netloc != "music.apple.com"
+            or not re.fullmatch(album_path, page_url.path)
+        ):
+            raise ValueError("Apple Music 网页跳转到了不同的店铺或专辑")
+        try:
+            collection, songs = _parse_album_page(response.content.decode("utf-8"), collection_id)
+        except (AttributeError, KeyError, TypeError) as exc:
+            raise ValueError("Apple Music 网页的专辑结构无法识别") from exc
+        check_cancelled(cancel_event)
+        _album_page_cache[key] = (collection, songs, url)
+    raw_json_list.append((
+        label,
+        f"collectionId: {collection_id}\n请求地址: {url}\n"
+        f"曲目数: {len(songs)}",
+    ))
+    return collection, songs
+
+
 def _lookup_track(track_id, country, no_cache, raw_json_list, cancel_event=None):
     check_cancelled(cancel_event)
     key = (str(track_id), country)
@@ -244,6 +375,22 @@ def _score_song(title, artist, album, local_track, local_disc, song, collection,
     return score
 
 
+def _best_song(title, artist, album, local_track, local_disc, songs, collection,
+               collection_id_override):
+    song_candidates = (
+        (
+            _score_song(
+                title, artist, album, local_track, local_disc,
+                song, collection, collection_id_override,
+            ),
+            song,
+            collection,
+        )
+        for song in songs
+    )
+    return max(song_candidates, key=lambda value: value[0])
+
+
 def search_apple_music(title, artist, album, local_track, local_disc,
                        mode="auto", no_cache=False, progress_callback=None, artist_identities=None,
                        collection_id_override="", cancel_event=None):
@@ -324,32 +471,34 @@ def search_apple_music(title, artist, album, local_track, local_disc,
         collection_id = collection["collectionId"]
         preferred_country = collection.get("_search_country", "us")
         collection_candidates = []
-        for lookup_country in _collection_lookup_countries(collection):
+        albums_without_tracks = {}
+        lookup_countries = _collection_lookup_countries(collection)
+        for lookup_country in lookup_countries:
             check_cancelled(cancel_event)
             try:
                 lookup = _lookup_collection(
                     collection_id, lookup_country, no_cache, raw_json_list,
                     cancel_event,
                 )
-                songs = [item for item in lookup.get("results", []) if item.get("wrapperType") == "track" and item.get("kind") == "song"]
+                records = lookup.get("results", [])
+                songs = [
+                    item for item in records
+                    if item.get("wrapperType") == "track" and item.get("kind") == "song"
+                ]
+                source_collection = next((
+                    item for item in records if item.get("wrapperType") == "collection"
+                ), {})
                 if not songs:
+                    if collection_id_override and str(source_collection.get("collectionId")) == collection_id:
+                        albums_without_tracks[lookup_country] = source_collection
                     continue
-                source_collection = next((item for item in lookup.get("results", []) if item.get("wrapperType") == "collection"), collection)
-                source_collection = dict(source_collection)
+                source_collection = dict(source_collection or collection)
                 source_collection.setdefault("releaseDate", collection.get("releaseDate", ""))
                 source_collection["_search_country"] = lookup_country
-                storefront_candidates = [
-                    (
-                        _score_song(
-                            title, artist, album, local_track, local_disc,
-                            song, source_collection, collection_id_override,
-                        ),
-                        song,
-                        source_collection,
-                    )
-                    for song in songs
-                ]
-                best_storefront = max(storefront_candidates, key=lambda value: value[0])
+                best_storefront = _best_song(
+                    title, artist, album, local_track, local_disc, songs,
+                    source_collection, collection_id_override,
+                )
 
                 # Some CN collections expose no track list even though each
                 # individual track is localized in CN.  Locate the track in a
@@ -393,6 +542,35 @@ def search_apple_music(title, artist, album, local_track, local_disc,
                     f"🍎 Apple Music 曲目查询失败 [{collection_id}/{lookup_country.upper()}]",
                     str(exc),
                 ))
+
+        if collection_id_override and not collection_candidates:
+            # China can expose the album and songs on Apple Music while iTunes
+            # returns only the collection record or no results at all.
+            page_countries = dict.fromkeys((*albums_without_tracks, "cn", *lookup_countries))
+            for country in page_countries:
+                try:
+                    page_collection, songs = _lookup_album_page(
+                        collection_id, country, no_cache, raw_json_list, cancel_event,
+                    )
+                except (requests.RequestException, ValueError) as exc:
+                    raw_json_list.append((
+                        f"🍎 Apple Music 专辑网页查询失败 [{collection_id}/{country.upper()}]",
+                        str(exc),
+                    ))
+                    continue
+                source_collection = dict(page_collection)
+                source_collection.update({
+                    key: value for key, value in albums_without_tracks.get(country, {}).items()
+                    if value
+                })
+                source_collection["_search_country"] = country
+                best_storefront = _best_song(
+                    title, artist, album, local_track, local_disc, songs,
+                    source_collection, collection_id_override,
+                )
+                collection_candidates.append(best_storefront)
+                if best_storefront[0] >= _DECISIVE_MATCH_SCORE:
+                    break
 
         if collection_candidates:
             best_collection = max(collection_candidates, key=lambda value: value[0])
@@ -441,6 +619,7 @@ def search_apple_music(title, artist, album, local_track, local_disc,
     }
     raw_json_list.append(("🍎 Apple Music 最终采纳", json.dumps({
         "match_score": round(score, 4), "collectionId": api_data["apple_collection_id"],
+        "trackId": song.get("trackId"),
         "title": api_data["title"], "artist": api_data["artist"], "album": api_data["album"],
         "collection_release_date": collection_release_date,
         "track_release_date": track_release_date,

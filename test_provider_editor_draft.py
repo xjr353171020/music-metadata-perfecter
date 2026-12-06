@@ -1,4 +1,5 @@
 # -*- coding: utf-8 -*-
+import json
 import os
 import threading
 import time
@@ -282,6 +283,73 @@ class ProviderEditorDraftTests(unittest.TestCase):
         self.assertEqual(self.window._current_metadata_source, "Apple Music")
         self.assertEqual(self.window.mb_inputs["title"].text(), "Exact Apple title")
         self.assertIn("Direct Apple Collection ID", self.window.mb_score_label.text())
+
+    def test_pinned_apple_id_uses_public_tracklist_when_itunes_only_returns_album(self):
+        collection_id = "1895231092"
+        page_url = f"https://music.apple.com/cn/album/{collection_id}"
+        collection = {
+            "wrapperType": "collection", "collectionId": int(collection_id),
+            "collectionName": "Plug Me In - Single", "artistName": "FINO",
+            "releaseDate": "2025-10-05T07:00:00Z",
+            "artworkUrl100": "https://is1-ssl.mzstatic.com/image/100x100bb.jpg",
+        }
+        page_sections = [
+            {
+                "id": f"album-detail-header-section - {collection_id}",
+                "itemKind": "containerDetailHeaderLockup",
+                "items": [{
+                    "title": collection["collectionName"],
+                    "subtitleLinks": [{"title": "FINO"}],
+                    "contentDescriptor": {"kind": "album", "identifiers": {"storeAdamID": collection_id}},
+                }],
+            },
+            {
+                "id": f"track-list - {collection_id}",
+                "itemKind": "trackLockup",
+                "items": [{
+                    "title": "Plug Me In", "artistName": "FINO", "trackNumber": 1, "discNumber": 1,
+                    "composer": "Mark Stephen Finocchiaro",
+                    "contentDescriptor": {"kind": "song", "identifiers": {"storeAdamID": "6763244938"}},
+                }],
+            },
+        ]
+        page_model = {"data": [{"data": {"sections": page_sections}}]}
+        page_html = f'<script id="serialized-server-data" type="application/json">{json.dumps(page_model)}</script>'
+        page_response = Mock(url=page_url, content=page_html.encode("utf-8"))
+
+        def lookup(url, params, cancel_event):
+            self.assertEqual(url, "https://itunes.apple.com/lookup")
+            self.assertEqual(params["id"], collection_id)
+            self.assertEqual(params["entity"], "song")
+            return {"results": [collection] if params["country"] == "cn" else []}, url
+
+        local_fields = {"title": "Plug Me In", "artist": "Fino", "album": "Plug Me In", "track": "1", "disc": ""}
+        for key, value in local_fields.items():
+            self.window.update_combo_text(self.window.inputs[key], value)
+        self.window.input_apple_collection_id.setText(collection_id)
+        self.window.chk_no_cache.setChecked(True)
+        with (
+            patch("metadata_api.search_mb", return_value=(True, {"title": "Fuzzy MB title"}, [], "")),
+            patch("apple_music_api._album_lookup_cache", {}),
+            patch("apple_music_api._album_page_cache", {}),
+            patch("apple_music_api._request_json", side_effect=lookup),
+            patch("apple_music_api.requests.get", return_value=page_response) as get_page,
+        ):
+            self.window.do_fetch("auto", is_auto=True)
+            self._wait_until(lambda: getattr(self.window, "worker", None) is None)
+
+        self.assertEqual(self.window._current_metadata_source, "Apple Music")
+        get_page.assert_called_once()
+        self.assertEqual(get_page.call_args.args[0], page_url)
+        self.assertEqual(self.window.mb_inputs["title"].text(), "Plug Me In")
+        self.assertEqual(self.window.mb_inputs["composer"].text(), "Mark Stephen Finocchiaro")
+        self.assertIn("Direct Apple Collection ID", self.window.mb_score_label.text())
+        result = self.window.available_source_results["Apple Music"]
+        self.assertEqual(result["apple_collection_id"], collection_id)
+        self.assertEqual(result["apple_storefront"], "cn")
+        self.assertEqual(result["album"], collection["collectionName"])
+        self.assertEqual(result["date"], "2025-10-05")
+        self.assertEqual(result["apple_artwork_url"], collection["artworkUrl100"])
 
     def test_failed_exact_mbid_lookup_marks_apple_as_a_fallback(self):
         release_id = "7bef2c32-bd2b-420c-b97f-c7e1c20a55e9"

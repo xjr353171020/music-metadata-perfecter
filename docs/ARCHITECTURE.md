@@ -262,7 +262,7 @@ Module caches cover release search keys, release tracklists by release ID, recor
 
 ### Apple Music/iTunes
 
-The adapter uses `https://itunes.apple.com/search` and `/lookup`:
+The adapter uses `https://itunes.apple.com/search` and `/lookup`, with public Apple Music album pages as a direct-ID fallback.
 
 1. Search albums with a query normally composed from album and artist. Search artist home-country storefronts from MusicBrainz identity evidence, then US and CN, stopping when a storefront contains a collection baseline of at least 0.90.
 2. Deduplicate collection IDs and inspect at most the four best collections. Lookup collection tracks across storefront fallbacks; CN can fall back to HK/US, and HK/TW can fall through HK/CN/US.
@@ -270,7 +270,9 @@ The adapter uses `https://itunes.apple.com/search` and `/lookup`:
 4. Reject below 0.40 except in `only_album` mode. For album-level metadata, prefer the lookup response's collection record over redundant fields embedded in a track; this applies to both matching and the normalized album name. Prefer collection release date over track release date and truncate to ten characters.
 5. If a sibling storefront supplied a missing tracklist, look up the selected track ID in the preferred storefront. Then resolve artist presentation with available MB identity evidence.
 
-Album search, collection lookup, and track lookup each have process-global caches keyed by query/ID plus country. Requests have 12 s timeouts and no adapter-level retry. The exact matched collection's artwork URL/storefront is included for the cover workflow.
+For a direct collection ID with no songs from any iTunes storefront, try the public Apple Music album page. Prioritize storefronts where iTunes returned the collection, then try CN and the remaining storefronts. Verify the destination storefront and album ID before reading the page's structured track list. Use the same title and track/disc matching, and fill missing collection metadata from the page.
+
+Album search, collection lookup, track lookup, and successful album-page reads each have process-global caches keyed by query/ID plus country. Requests have 12 s timeouts and no adapter-level retry. The exact matched collection's artwork URL/storefront is included for the cover workflow.
 
 ### Combined selection
 
@@ -448,6 +450,7 @@ These helpers currently run synchronously under a wait cursor, so large operatio
 | MB artist identity | artist MBID | Process | Country/alias changes not observed |
 | Apple album search | case-folded query + country | Process | Remote/storefront changes not observed |
 | Apple collection lookup | collection ID + country | Process | Tracklist/storefront changes not observed |
+| Apple public album page | collection ID + country | Process | Successful page metadata and tracklists can become stale |
 | Apple track lookup | track ID + country | Process | Localized name changes not observed |
 | Resolver decision | candidate country/artist/album-artist tuples | Process; only DeepSeek success cached | Key omits local/MB identity evidence |
 | `api_cache` | absolute file path | Per window; cleared on directory load | Saved/manual metadata can leave cached proposal based on old clues |
