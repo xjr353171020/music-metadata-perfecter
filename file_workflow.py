@@ -91,10 +91,17 @@ def convert_ncm_files(ncm_dir):
     return True, f"解密完成！共成功解密 {success_count} 个 NCM 文件，原始 NCM 已保留。"
 
 
-def list_ncm_files(ncm_dir):
-    if not ncm_dir or not os.path.isdir(ncm_dir):
+def _matching_files(directory, pattern):
+    if not directory:
         return []
-    return sorted(glob.glob(os.path.join(ncm_dir, "*.ncm")), key=lambda path: os.path.basename(path).casefold())
+    return [
+        path for path in glob.iglob(os.path.join(glob.escape(os.fspath(directory)), pattern))
+        if os.path.isfile(path)
+    ]
+
+
+def list_ncm_files(ncm_dir):
+    return sorted(_matching_files(ncm_dir, "*.ncm"), key=lambda path: os.path.basename(path).casefold())
 
 
 def delete_ncm_files(ncm_files):
@@ -124,31 +131,45 @@ def get_unique_path(target_dir, file_name):
     return target_path
 
 def move_audio_files(source_dir, target_dir):
-    if not os.path.exists(target_dir): 
-        os.makedirs(target_dir)
-        
+    if not source_dir or not os.path.isdir(source_dir):
+        return False, "请设置有效的下载目录。"
+    if not target_dir:
+        return False, "请先设置主曲库目录。"
+
     audio_files = []
     for ext in ("*.flac", "*.mp3"):
-        audio_files.extend(glob.glob(os.path.join(source_dir, ext)))
+        audio_files.extend(_matching_files(source_dir, ext))
         
     if not audio_files:
         return False, "下载目录中没有找到可以移动的音频文件。"
-        
+
+    try:
+        os.makedirs(target_dir, exist_ok=True)
+        if os.path.samefile(source_dir, target_dir):
+            return False, "下载目录和主曲库是同一目录，无需移动。"
+    except (OSError, ValueError) as exc:
+        return False, f"无法使用主曲库目录 {target_dir}：{exc}"
+
     moved_count = 0
+    failures = []
     for file_path in audio_files:
-        try: 
+        try:
             shutil.move(file_path, get_unique_path(target_dir, os.path.basename(file_path)))
             moved_count += 1
-        except Exception as e: 
-            print(f"移动失败 [{os.path.basename(file_path)}]: {e}")
-            
+        except OSError as exc:
+            failures.append(f"{os.path.basename(file_path)}：{exc}")
+
+    if failures:
+        return moved_count > 0, (
+            f"已移动 {moved_count} 个文件，{len(failures)} 个移动失败。\n" + "\n".join(failures)
+        )
     return True, f"移动完成！共移动了 {moved_count} 个文件至主曲库。"
 
 def clean_lrc_files(directories):
     deleted_count = 0
     for d in directories:
         if os.path.exists(d):
-            lrc_files = glob.glob(os.path.join(d, "*.lrc"))
+            lrc_files = _matching_files(d, "*.lrc")
             for lrc in lrc_files:
                 try:
                     os.remove(lrc)
