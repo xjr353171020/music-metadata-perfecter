@@ -44,7 +44,7 @@ The current automated suite is standard-library `unittest`. At the `2026.07.17.1
 
 ### Filesystem service/tagger boundary
 
-`metadata_save_service.py` owns execution/snapshot/read-back results; `audio_tagger.py` owns format details. Preserve this split. Safe service changes are format-agnostic result/order behavior; safe tagger changes are verified MP3/FLAC mappings.
+`metadata_save_service.py` owns execution/snapshot/read-back results; `audio_tagger.py` owns format details. When the requested primary artwork matches the embedded bytes, normal saves and restores preserve the picture frames, including descriptions and secondary artwork. The real MP3 and FLAC regression is in `test_metadata_restore.py`.
 
 Both directory cover modes use `CoverResizePreviewWorker` for read-only preparation, then `SaveWorker` only after explicit checkbox confirmation. The JPG-only mode passes `target_size=None` to encode a baseline RGB JPEG without resampling; the resize mode passes the configured dimensions. The preview carries a fixed cover-only `SavePlan`, with managed fingerprints on each item, and an undo-memory estimate. An oversized batch is refused before writing. `AudioTagger` updates the primary picture in place and preserves other artwork and the MP3 ID3v2.3/2.4 version. For a normal FLAC save, oversized picture blocks are encoded as baseline 4:4:4 JPEG using the highest fitting quality from 70 to 100 while preserving dimensions; the image is downscaled only if quality 70 still does not fit. The `cover_only` flag follows each `SavedFileChange` through undo and redo, restoring artwork without reapplying text fields. `test_cover_resize.py` and `test_main_window_interactions.py` exercise conversion, the confirmation guard, real tags, and undo/redo.
 

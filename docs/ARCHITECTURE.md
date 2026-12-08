@@ -328,10 +328,10 @@ The UI owns sentinel interpretation and field election. Checked fields are recor
 Every selected path gets a primary item. Only a single selected primary can produce dependent synchronization:
 
 - a virtual reference syncs only within the same virtual group;
-- a physical reference syncs only ungrouped paths with the same non-empty trimmed album and equal cover fingerprint;
+- a physical reference syncs only ungrouped paths with the same non-empty trimmed album and byte-equal artwork (two absent covers also match);
 - album can be propagated when non-empty and target-unlocked;
 - other fields are restricted to configured `album_sync_keys`, checked state, non-`None` value, and target lock;
-- a non-empty reference cover can be propagated; primary cover removal is representable when the cover is explicitly marked modified and is `None`, but the current UI exposes no dedicated remove-cover command;
+- a non-empty reference cover propagates to targets with different artwork. A primary item can request cover removal by marking a `None` cover as modified;
 - each sync item depends on successful completion of the reference primary.
 
 `MetadataSaveService` captures all unique before-states before the first mutation. Snapshot-capture failure marks that path failed. Other item failures do not stop later independent items. A dependent item whose dependency failed is skipped; it is not written and is not currently reported as a failed item. Progress is emitted before dependency evaluation. There is no transaction-wide filesystem rollback.
@@ -355,7 +355,7 @@ Two different mechanisms share one LIFO `UndoManager`:
 
 `EditorStateSnapshot` contains selected paths, current field text, checkbox/lock state, cursor selections, cover/mixed/modified state, result-panel values, selected source, status/score text, and the optional filename-clue provenance record. `SessionPatch` optionally stores previous metadata/locks or source-preference/API-cache entries. Lock commands scope their session patch to selected tracks plus any same-album tracks actually affected by lock propagation, and physical-album matching reuses the existing cover-identity caches. Continuous typing in the same field/path can merge within 0.55 seconds. Applying undo suspends recording so restoration does not create a new command.
 
-The undo and redo stacks share limits of 40 commands and 128 MiB. Cover byte payloads are SHA-256 interned to reduce duplicate memory. Undo moves a command to redo, redo moves it back to undo, and a new command clears redo. Virtual-album grouping, skip markers, settings, and local file workflows are not represented as editor undo commands.
+The undo and redo stacks share limits of 40 commands and 128 MiB. Equal cover bytes share storage through a dictionary keyed by the immutable bytes themselves. The history size walk also identifies which payloads the pool still needs. Undo moves a command to redo, redo moves it back to undo, and a new command clears redo. Virtual-album grouping, skip markers, settings, and local file workflows are not represented as editor undo commands.
 
 ### Saved-file restore
 
@@ -407,7 +407,7 @@ normalized metadata result
   -> AudioTagger APIC/FLAC picture replacement
 ```
 
-When metadata already matched an Apple collection, its artwork URL is preferred and fuzzy Apple cover search is skipped. The URL's `100x100bb` segment is changed to `10000x10000bb`. Otherwise the worker searches US, GB, JP, and CN using album/artist variants, scores album 75% and artist 25%, stops at 0.75, and accepts at least 0.25.
+When metadata already matched an Apple collection, its artwork URL is preferred and fuzzy Apple cover search is skipped. The URL's `100x100bb` segment is changed to `10000x10000bb`. Otherwise the worker searches US, GB, JP, and CN using album/artist variants. It scores every artwork candidate in the current response (75% album, 25% artist) before it stops searching at 0.75. The minimum accepted score is 0.25.
 
 Cover Art Archive uses the MusicBrainz release ID and downloads the first image marked `front`. The common request helper retries up to four times for 429/500/502/503/504 and request exceptions, with incremental cancelable waits and 10/15 s request timeouts.
 
@@ -432,7 +432,7 @@ The service scans top-level files and returns an exact `SavePlan` of independent
 
 - `convert_ncm_files()` runs the bundled `Ncm...exe` once per top-level `.ncm` file with `subprocess.run(check=True)`. It preserves source NCM files. In development the executable is resolved beside the module; in a frozen PyInstaller process it is resolved under `sys._MEIPASS`.
 - `delete_ncm_files()` permanently deletes the exact reviewed list. `MusicEditorWindow.confirm_delete_ncm()` displays a modal file list and explicit destructive confirmation first. This operation is not undoable.
-- `move_audio_files()` moves top-level MP3/FLAC files from the download directory to the main directory, creates the target, and avoids overwrites with ` (n)` suffixes. The current UI invokes it without a confirmation dialog. Moving is destructive to source paths and not undoable.
+- `move_audio_files()` moves top-level MP3/FLAC files between distinct directories, creates the target, and avoids existing names with ` (n)` suffixes. Directory names are literal for NCM enumeration, audio moves, and lyric cleanup. The move result includes individual failures and triggers a library refresh whenever at least one file moved.
 - `clean_lrc_files()` permanently deletes top-level `.lrc` files in both configured directories. The current UI invokes it without confirmation and it is not undoable.
 - `SettingsDialog` edits download directory, music directory, DeepSeek key, and the batch cover width and height. `save_settings()` writes UTF-8 JSON next to the source application or packaged executable. Changing the main directory triggers a reload.
 
