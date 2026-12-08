@@ -49,6 +49,22 @@ class AlbumSessionTests(unittest.TestCase):
         self.assertEqual(session.virtual_album_anchors[destination_group], "three.mp3")
         self.assertEqual(session.virtual_album_map["one.mp3"], destination_group)
 
+    def test_bulk_regroup_preserves_valid_anchors_and_recycles_empty_groups(self):
+        session = AlbumSession()
+        moved_anchor = session.create_virtual_album(["a", "b", "c"])
+        kept_anchor = session.create_virtual_album(["d", "e"])
+        emptied_group = session.create_virtual_album(["f"])
+        exported_ids = session.export_state()["recycled_groups"]
+
+        target = session.create_virtual_album(["a", "e", "f"])
+
+        self.assertEqual(session.virtual_album_anchors, {
+            moved_anchor: "b", kept_anchor: "d", target: "a",
+        })
+        self.assertEqual(exported_ids, [emptied_group])
+        self.assertEqual(session.create_virtual_album(["g"]), emptied_group)
+        self.assertEqual(exported_ids, [])
+
     def test_locks_can_be_set_and_queried(self):
         session = AlbumSession()
 

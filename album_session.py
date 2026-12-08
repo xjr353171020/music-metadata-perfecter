@@ -117,10 +117,10 @@ class AlbumSession:
         for group_id in list(self.virtual_album_anchors):
             if group_id not in active_groups:
                 self.virtual_album_anchors.pop(group_id, None)
-        for group_id in range(1, self.next_group_id):
-            if group_id not in active_groups and group_id not in self.recycled_groups:
-                self.recycled_groups.append(group_id)
-        self.recycled_groups.sort()
+        self.recycled_groups[:] = [
+            group_id for group_id in range(1, self.next_group_id)
+            if group_id not in active_groups
+        ]
 
     def set_lock(self, path: str, key: str, is_locked: bool) -> None:
         """Store a field lock for a file."""
@@ -138,11 +138,14 @@ class AlbumSession:
         return group_id
 
     def _repair_group_anchors(self, group_ids: Iterable[int]) -> None:
-        for group_id in group_ids:
-            remaining_paths = [
-                path
-                for path, mapped_group in self.virtual_album_map.items()
-                if mapped_group == group_id
-            ]
-            if remaining_paths and self.virtual_album_anchors.get(group_id) not in remaining_paths:
-                self.virtual_album_anchors[group_id] = remaining_paths[0]
+        missing = {
+            group_id for group_id in group_ids
+            if self.virtual_album_map.get(self.virtual_album_anchors.get(group_id)) != group_id
+        }
+        if missing:
+            for path, group_id in self.virtual_album_map.items():
+                if group_id in missing:
+                    self.virtual_album_anchors[group_id] = path
+                    missing.remove(group_id)
+                    if not missing:
+                        break
