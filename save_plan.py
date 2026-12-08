@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from hashlib import sha256
 from typing import Any, Mapping, Sequence
 
 
@@ -98,7 +97,7 @@ def _build_album_sync_items(request: SavePlanRequest, reference_path: str) -> li
 
     for other_path in request.track_paths:
         if other_path == reference_path or not _is_same_album(
-            request, reference_path, other_path, reference_original, reference_group
+            request, other_path, reference_original, reference_group
         ):
             continue
 
@@ -119,7 +118,8 @@ def _build_album_sync_items(request: SavePlanRequest, reference_path: str) -> li
             ):
                 needs_sync = True
 
-        if new_cover and other_data.get("cover_data") != new_cover:
+        sync_cover = bool(new_cover) and other_data.get("cover_data") != new_cover
+        if sync_cover:
             needs_sync = True
 
         if not needs_sync:
@@ -138,8 +138,8 @@ def _build_album_sync_items(request: SavePlanRequest, reference_path: str) -> li
             SaveItem(
                 path=other_path,
                 metadata=metadata,
-                cover_data=new_cover if new_cover else None,
-                write_cover=bool(new_cover),
+                cover_data=new_cover if sync_cover else None,
+                write_cover=sync_cover,
                 kind="sync",
                 depends_on=reference_path,
                 cue_path=cue_path,
@@ -166,7 +166,6 @@ def _cue_save_fields(data: Mapping[str, Any], metadata: Mapping[str, Any]):
 
 def _is_same_album(
     request: SavePlanRequest,
-    reference_path: str,
     candidate_path: str,
     reference_data: Mapping[str, Any],
     reference_group: Any,
@@ -181,12 +180,6 @@ def _is_same_album(
     return (
         bool(reference_album)
         and reference_album == str(candidate_data.get("album", "")).strip()
-        and _cover_fingerprint(reference_data.get("cover_data"))
-        == _cover_fingerprint(candidate_data.get("cover_data"))
+        and (reference_data.get("cover_data") or None)
+        == (candidate_data.get("cover_data") or None)
     )
-
-
-def _cover_fingerprint(cover_data: bytes | None) -> str:
-    if not cover_data:
-        return "no-cover"
-    return sha256(cover_data).hexdigest()

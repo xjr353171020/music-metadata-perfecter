@@ -99,6 +99,24 @@ class SavePlanTests(unittest.TestCase):
         self.assertEqual(sync.metadata["genre"], "Rock")
         self.assertNotIn("composer", sync.metadata)
 
+    def test_sync_compares_cover_contents_and_only_writes_changed_art(self):
+        art = b"cover" * 200
+        files = {
+            "one.mp3": {"album": "Album", "cover_data": art},
+            "two.mp3": {"album": "Album", "cover_data": memoryview(art).tobytes()},
+            "three.mp3": {"album": "Album", "cover_data": b"other"},
+        }
+        request = dict(
+            field_updates={"album": "New"}, all_files_data=files,
+            selected_files_data=files, track_paths=list(files),
+        )
+        plan = build_save_plan(self._request(**request))
+        self.assertEqual([item.path for item in plan.items], ["one.mp3", "two.mp3"])
+        self.assertFalse(plan.items[1].write_cover)
+        plan = build_save_plan(self._request(**request, cover_modified=True, cover_data=b"new"))
+        self.assertTrue(plan.items[1].write_cover)
+        self.assertEqual(plan.items[1].cover_data, b"new")
+
     def test_locked_sync_field_is_not_included(self):
         files = {
             "one.mp3": {"album": "Old", "album_artist": "Album Artist", "date": "2026", "cover_data": b"cover"},

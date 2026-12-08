@@ -4,8 +4,8 @@ import subprocess
 import tempfile
 import unittest
 
-from mutagen.flac import FLAC
-from mutagen.id3 import ID3, TXXX
+from mutagen.flac import FLAC, Picture
+from mutagen.id3 import APIC, ID3, TXXX
 
 from audio_tagger import AudioTagger
 from cue_sheet import read_cue_sheet
@@ -102,6 +102,32 @@ class RealMetadataRestoreTests(unittest.TestCase):
 
     def test_flac_restore_removes_new_cover(self):
         self._exercise_restore("flac", None)
+
+    def test_undo_text_only_save_preserves_front_and_back_artwork(self):
+        for extension in ("mp3", "flac"):
+            with self.subTest(extension=extension):
+                path = self._audio(extension)
+                audio = ID3(path) if extension == "mp3" else FLAC(path)
+                expected = [(3, "Front", "image/png", OLD_COVER),
+                            (4, "Back", "image/jpeg", NEW_COVER)]
+                for picture_type, desc, mime, data in expected:
+                    if extension == "mp3":
+                        audio.add(APIC(type=picture_type, desc=desc, mime=mime, data=data))
+                    else:
+                        picture = Picture()
+                        picture.type, picture.desc, picture.mime, picture.data = picture_type, desc, mime, data
+                        audio.add_picture(picture)
+                audio.save(path)
+
+                before = ManagedMetadataSnapshot.from_metadata(AudioTagger(path).read_tags())
+                saved = MetadataSaveService().execute(SavePlan((SaveItem(path, {"title": "Changed"}),)))
+                self.assertEqual(saved.success_files, [path])
+                after = ManagedMetadataSnapshot.from_metadata(saved.saved_metadata[path])
+                restored = MetadataRestoreService().execute({path: SavedFileChange(path, before, after)})
+                self.assertEqual(restored.success_files, [path])
+                self.assertEqual(AudioTagger(path).read_tags()["title"], before.title)
+                pictures = ID3(path).getall("APIC") if extension == "mp3" else FLAC(path).pictures
+                self.assertCountEqual([(p.type, p.desc, p.mime, p.data) for p in pictures], expected)
 
     def test_flac_and_paired_cue_disc_performer_save_and_restore_together(self):
         path = self._audio("flac")

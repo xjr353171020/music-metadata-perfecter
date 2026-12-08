@@ -29,6 +29,12 @@ class AudioTagger:
         # Do not use serialized APIC order, which can change when a frame shrinks.
         return min(pictures, key=lambda picture: (picture.type != 3, picture.desc), default=None)
 
+    def _cover_changed(self, pictures, requested):
+        primary = self._primary_picture(pictures)
+        if not requested:
+            return primary is not None
+        return primary is None or primary.data != requested
+
     def _open_with_picture(self):
         ext = os.path.splitext(self.file_path)[1].lower()
         if ext == ".mp3":
@@ -256,7 +262,7 @@ class AudioTagger:
                 for v in values:
                     t.add(COMM(encoding=3, lang='eng', desc='', text=[v]))
 
-        if "cover_data" in new_data:
+        if "cover_data" in new_data and self._cover_changed(t.getall("APIC"), new_data["cover_data"]):
             t.delall("APIC")
             if new_data["cover_data"]:
                 mime = "image/png" if new_data["cover_data"][:4] == b'\x89PNG' else "image/jpeg"
@@ -308,7 +314,7 @@ class AudioTagger:
             if val:
                 audio["description"] = [v.strip() for v in val.split("\\\\") if v.strip()]
 
-        if "cover_data" in new_data:
+        if "cover_data" in new_data and self._cover_changed(audio.pictures, new_data["cover_data"]):
             cover_data = new_data["cover_data"]
             mime = (
                 "image/png"
