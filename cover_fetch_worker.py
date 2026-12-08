@@ -135,9 +135,7 @@ class CoverFetchWorker(QThread):
                                                 best_region = region
                                                 best_req_tag = req_tag
                                                 best_collection_name = collection_name
-                                            if best_score >= 0.75:
-                                                found_satisfactory = True
-                                                break
+                                    found_satisfactory = best_score >= 0.75
                                 else:
                                     raw_json_list.append((f"AM 数据落空 [{req_tag}]", "当前参数未命中数据。"))
                             else:
