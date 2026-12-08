@@ -116,6 +116,23 @@ class UndoManagerTests(unittest.TestCase):
         self.assertEqual(manager.count, 2)
         self.assertEqual(manager.pop().description, "2")
 
+    def test_equal_cover_copies_share_storage_through_redo_then_expire(self):
+        cover = b"album art" * 1024
+        copy = memoryview(cover).tobytes()
+        self.assertIsNot(copy, cover)
+        manager = UndoManager(max_commands=1)
+        manager.push(EditorUndoCommand("edit", self._state("A", cover), self._state("B", copy)))
+        self.assertIs(manager.peek().before.cover_data, manager.peek().after.cover_data)
+        manager.move_undo_to_redo(manager.peek())
+        self.assertIs(manager.peek_redo().after.cover_data, cover)
+        self.assertIs(manager.intern_managed_snapshot(
+            ManagedMetadataSnapshot(has_cover=True, cover_data=copy)
+        ).cover_data, cover)
+        manager.push(EditorUndoCommand("new", self._state("C"), self._state("D")))
+        self.assertIs(manager.intern_managed_snapshot(
+            ManagedMetadataSnapshot(has_cover=True, cover_data=copy)
+        ).cover_data, copy)
+
     def test_partial_saved_transaction_remains_retryable(self):
         before = ManagedMetadataSnapshot(title="before")
         after = ManagedMetadataSnapshot(title="after")

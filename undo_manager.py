@@ -232,7 +232,7 @@ class UndoManager:
         self._recording_suspensions = 0
         self._merge_block = 0
         self._memory_bytes = 0
-        self._cover_pool: dict[str, bytes] = {}
+        self._cover_pool: dict[bytes, bytes] = {}
 
     @property
     def can_undo(self) -> bool:
@@ -352,7 +352,7 @@ class UndoManager:
         """Estimate a new transaction with the same cover deduplication as history."""
         probe = cls()
         interned = probe._intern_command_covers(replace(transaction))
-        return _estimate_size(interned, set())
+        return _estimate_size(interned, {})
 
     def can_retain_saved_transaction(self, estimated_bytes: int) -> bool:
         """Check whether it fits on its own after older commands are evicted."""
@@ -436,13 +436,8 @@ class UndoManager:
         return replace(snapshot, cover_data=self._intern_cover(snapshot.cover_data))
 
     def _intern_cover(self, cover_data: bytes) -> bytes:
-        digest = hashlib.sha256(cover_data).hexdigest()
-        existing = self._cover_pool.get(digest)
-        if existing == cover_data:
-            return existing
         cover = bytes(cover_data)
-        self._cover_pool[digest] = cover
-        return cover
+        return self._cover_pool.setdefault(cover, cover)
 
     def _enforce_limits(self) -> None:
         self._recalculate_memory()
@@ -457,17 +452,15 @@ class UndoManager:
             self._recalculate_memory()
 
     def _recalculate_memory(self) -> None:
-        seen_bytes: set[int] = set()
+        seen_bytes: dict[int, bytes] = {}
         self._memory_bytes = sum(
             _estimate_size(command, seen_bytes)
             for command in (*self._commands, *self._redo_commands)
         )
-        live_covers: dict[str, bytes] = {}
-        _collect_covers((self._commands, self._redo_commands), live_covers)
-        self._cover_pool = live_covers
+        self._cover_pool = {blob: blob for blob in seen_bytes.values()}
 
 
-def _estimate_size(value: Any, seen_bytes: set[int]) -> int:
+def _estimate_size(value: Any, seen_bytes: dict[int, bytes]) -> int:
     if value is None or isinstance(value, (bool, int, float)):
         return 16
     if isinstance(value, str):
@@ -476,7 +469,7 @@ def _estimate_size(value: Any, seen_bytes: set[int]) -> int:
         identity = id(value)
         if identity in seen_bytes:
             return 8
-        seen_bytes.add(identity)
+        seen_bytes[identity] = value
         return 33 + len(value)
     if isinstance(value, Mapping):
         return 64 + sum(
@@ -488,20 +481,3 @@ def _estimate_size(value: Any, seen_bytes: set[int]) -> int:
     if hasattr(value, "__dict__"):
         return 64 + _estimate_size(vars(value), seen_bytes)
     return 64
-
-
-def _collect_covers(value: Any, covers: dict[str, bytes]) -> None:
-    if isinstance(value, bytes):
-        covers.setdefault(hashlib.sha256(value).hexdigest(), value)
-        return
-    if isinstance(value, Mapping):
-        for key, item in value.items():
-            _collect_covers(key, covers)
-            _collect_covers(item, covers)
-        return
-    if isinstance(value, (tuple, list, set, frozenset)):
-        for item in value:
-            _collect_covers(item, covers)
-        return
-    if hasattr(value, "__dict__"):
-        _collect_covers(vars(value), covers)
