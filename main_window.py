@@ -2870,6 +2870,20 @@ class MusicEditorWindow(QMainWindow):
                 if self.cancel_active_search():
                     event.accept()
                     return True
+        # 保存进度对话框也可能收到打开它的那次 Enter 的抬键。
+        if event.type() == QEvent.Type.KeyRelease:
+            key = getattr(event, "key", lambda: None)()
+            if key in self._blocked_key_releases and (
+                belongs_to_this_window
+                or (
+                    isinstance(watched, QWidget)
+                    and watched.window() is getattr(self, "save_progress_dialog", None)
+                )
+            ):
+                if not event.isAutoRepeat():
+                    self._blocked_key_releases.discard(key)
+                event.accept()
+                return True
         if (
             self._save_in_progress
             or self._undo_in_progress
@@ -2880,24 +2894,21 @@ class MusicEditorWindow(QMainWindow):
             QEvent.Type.KeyRelease,
         ):
             key = getattr(event, "key", lambda: None)()
-            if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-                if event.type() == QEvent.Type.KeyRelease:
-                    self._blocked_key_releases.discard(key)
-                else:
-                    self._blocked_key_releases.add(key)
+            if (
+                key in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+                and event.type() != QEvent.Type.KeyRelease
+            ):
+                self._blocked_key_releases.add(key)
             event.accept()
             return True
-        if belongs_to_this_window and event.type() == QEvent.Type.KeyRelease:
-            key = getattr(event, "key", lambda: None)()
-            if key in self._blocked_key_releases:
-                self._blocked_key_releases.discard(key)
-                event.accept()
-                return True
         if belongs_to_this_window and event.type() == QEvent.Type.KeyPress:
             key = getattr(event, "key", lambda: None)()
             if key in self._blocked_key_releases:
-                event.accept()
-                return True
+                if event.isAutoRepeat():
+                    event.accept()
+                    return True
+                # 焦点切换可能让主窗口错过上一轮抬键。
+                self._blocked_key_releases.discard(key)
             focus = QApplication.focusWidget()
             metadata_enter_widgets = (
                 *self.inputs.values(),

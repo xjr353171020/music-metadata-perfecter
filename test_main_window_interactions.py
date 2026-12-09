@@ -147,10 +147,12 @@ class WindowInteractionTests(unittest.TestCase):
         self._wait_until(lambda: not self.window._save_in_progress)
         self.assertEqual(len(SlowTagger.writes), 1)
         self.assertEqual(actions, [])
+        self._send_key(QEvent.Type.KeyRelease, Qt.Key.Key_Return, autorepeat=True)
         self._send_key(QEvent.Type.KeyPress, Qt.Key.Key_Return, autorepeat=True)
         self.app.processEvents()
+        self.assertFalse(self.window._save_in_progress)
         self.assertEqual(len(SlowTagger.writes), 1)
-        self._send_key(QEvent.Type.KeyRelease, Qt.Key.Key_Return)
+        # The real release can go to a different window before the next press.
         self._send_key(QEvent.Type.KeyPress, Qt.Key.Key_Return)
         self._wait_until(lambda: not self.window._save_in_progress)
         self.assertEqual(len(SlowTagger.writes), 2)
@@ -190,6 +192,62 @@ class WindowInteractionTests(unittest.TestCase):
         QTest.keyClick(self.window.file_list, Qt.Key.Key_Return)
         self._wait_until(lambda: not self.window._save_in_progress)
         self.assertEqual(len(SlowTagger.writes), 1)
+
+    def test_first_enter_after_search_advances_when_release_went_to_save_dialog(self):
+        window = self.window
+        window.activateWindow()
+        window.file_list.setFocus()
+        self.assertIs(window.focusWidget(), window.file_list)
+        enter_released = threading.Event()
+        update_tags = SlowTagger.update_tags
+
+        def hold_save_until_release(tagger, metadata):
+            if not enter_released.wait(10):
+                raise TimeoutError("Enter was not released during save")
+            update_tags(tagger, metadata)
+
+        def search_metadata(title, artist, album, *args, **kwargs):
+            return True, {
+                "title": title, "artist": artist, "album": album,
+                "metadata_source": "MusicBrainz",
+            }, [], ""
+
+        with (
+            patch.object(SlowTagger, "update_tags", hold_save_until_release),
+            patch("metadata_api.search_metadata", side_effect=search_metadata) as search,
+            patch.object(
+                window, "save_current_files", wraps=window.save_current_files
+            ) as save,
+        ):
+            window.btn_fetch_auto.click()
+            self._wait_until(
+                lambda: search.call_count == 1 and window.worker is None, timeout=10_000
+            )
+
+            try:
+                QTest.keyPress(window.windowHandle(), Qt.Key.Key_Return)
+                self.assertTrue(window._save_in_progress)
+                dialog = window.save_progress_dialog
+                self.assertTrue(dialog.isVisible())
+                QTest.keyRelease(dialog.windowHandle(), Qt.Key.Key_Return)
+            finally:
+                enter_released.set()
+
+            self._wait_until(
+                lambda: search.call_count == 2 and window.worker is None, timeout=10_000
+            )
+            self.assertFalse(window.overlay.isVisible())
+
+            QTest.keyClick(window.windowHandle(), Qt.Key.Key_Return)
+
+            self.assertEqual(save.call_count, 2)
+            self._wait_until(
+                lambda: search.call_count == 3 and window.worker is None, timeout=10_000
+            )
+            self.assertEqual(
+                [call.args[0] for call in search.call_args_list],
+                ["Track 0", "Track 1", "Track 2"],
+            )
 
     def test_enter_saves_after_focus_returns_to_metadata_combo(self):
         self.window.advance_to_next_item = lambda *args, **kwargs: None
