@@ -27,7 +27,14 @@ def _encode_flac_jpeg(image: Image.Image, quality: int, icc_profile: bytes | Non
     }
     if icc_profile:
         options["icc_profile"] = icc_profile
-    image.save(output, "JPEG", **options)
+    try:
+        image.save(output, "JPEG", **options)
+    except OSError:
+        if not options.get("optimize"):
+            raise
+        output = BytesIO()
+        options["optimize"] = False
+        image.save(output, "JPEG", **options)
     return output.getvalue()
 
 

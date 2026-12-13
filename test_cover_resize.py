@@ -11,7 +11,7 @@ from mutagen.id3 import APIC, ID3, TIT2, TXXX, TYER
 from PIL import Image, features
 
 from audio_tagger import AudioTagger, FLAC_MAX_METADATA_BLOCK_SIZE
-from cover_resize import fit_cover_for_flac, resize_cover_to_jpeg
+from cover_resize import _encode_flac_jpeg, fit_cover_for_flac, resize_cover_to_jpeg
 from metadata_save_service import MetadataRestoreService, MetadataSaveService
 from undo_manager import ManagedMetadataSnapshot, SavedFileChange, SavedMetadataTransaction, UndoManager
 
@@ -102,6 +102,25 @@ class FlacCoverLimitTests(unittest.TestCase):
         picture.desc = "Cover"
         picture.data = data
         return picture
+
+    def test_jpeg_encoder_retries_without_optimization_after_pillow_error(self):
+        image = Image.effect_noise((24, 24), 20).convert("RGB")
+        original_save = image.save
+        optimize_options = []
+
+        def save_with_optimized_failure(output, image_format, **options):
+            optimize_options.append(options.get("optimize"))
+            if options.get("optimize"):
+                output.write(b"partial encoder output")
+                raise OSError("broken data stream when writing image file")
+            return original_save(output, image_format, **options)
+
+        with patch.object(image, "save", side_effect=save_with_optimized_failure):
+            result = _encode_flac_jpeg(image, 90, None)
+
+        self.assertEqual(optimize_options, [True, False])
+        with Image.open(BytesIO(result)) as saved:
+            self.assertEqual((saved.format, saved.mode, saved.size), ("JPEG", "RGB", image.size))
 
     def test_cover_within_flac_limit_keeps_original_bytes(self):
         original = encode(Image.new("RGB", (120, 120), "blue"))
